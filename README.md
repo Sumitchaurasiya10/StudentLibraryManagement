@@ -4,6 +4,20 @@ Welcome to the **Student Library Management System** (SaaS). This repository is 
 
 ---
 
+## 📸 Preview Screenshots
+
+### 🖥️ Web Portal Dashboard
+![Web Portal Dashboard](./assets/web_app_1.png)
+
+### 📱 Mobile Application Screens
+<p align="center">
+  <img src="./assets/mobile_app_1.jpg" width="30%" alt="Mobile Screen 1" />
+  <img src="./assets/mobile_app_2.jpg" width="30%" alt="Mobile Screen 2" />
+  <img src="./assets/mobile_app_3.jpg" width="30%" alt="Mobile Screen 3" />
+</p>
+
+---
+
 ## 🏛️ Project Architecture & Design Specs
 
 To explore the architectural specifications and design guides, refer to the following documents:
