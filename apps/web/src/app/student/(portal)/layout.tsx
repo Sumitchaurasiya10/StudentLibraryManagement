@@ -184,14 +184,14 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
       )}
 
       {/* 2. Sidebar Navigation */}
-      <aside className={`fixed inset-y-0 left-0 z-50 w-64 bg-slate-900/60 backdrop-blur-xl border-r border-white/5 flex flex-col justify-between transform transition-transform duration-300 lg:translate-x-0 lg:static lg:h-screen lg:flex-shrink-0 ${
+      <aside className={`fixed inset-y-0 left-0 z-50 w-64 bg-slate-900 lg:bg-slate-900/60 backdrop-blur-xl border-r border-slate-800 flex flex-col justify-between transform transition-transform duration-300 lg:translate-x-0 lg:static lg:h-screen lg:flex-shrink-0 ${
         sidebarOpen ? 'translate-x-0' : '-translate-x-full'
       }`}>
         <div>
           {/* Sidebar Brand Logo */}
-          <div className="h-16 px-6 border-b border-white/5 flex items-center justify-between">
+          <div className="h-16 px-6 border-b border-slate-800 flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-primary to-accent-pink flex items-center justify-center border border-white/10 shadow-[0_0_12px_rgba(168,85,247,0.3)]">
+              <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-primary to-accent-pink flex items-center justify-center border border-slate-800 shadow-[0_0_12px_rgba(168,85,247,0.3)]">
                 <Library className="w-4.5 h-4.5 text-white" />
               </div>
               <span className="font-extrabold text-base tracking-tight bg-gradient-to-r from-slate-100 to-slate-300 bg-clip-text text-transparent truncate max-w-[150px]">
@@ -237,7 +237,7 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* User context footer */}
-        <div className="p-4 border-t border-white/5">
+        <div className="p-4 border-t border-slate-800">
           <button
             onClick={handleLogout}
             className="w-full flex items-center gap-3.5 px-4 py-3 rounded-xl text-sm font-medium text-slate-400 hover:bg-red-500/10 hover:text-red-600 dark:hover:bg-red-950/20 dark:hover:text-red-400 border border-transparent transition-all duration-200 cursor-pointer"
@@ -251,7 +251,7 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
       {/* 3. Main Workspace Area */}
       <div className="flex-1 flex flex-col min-w-0 h-screen overflow-y-auto">
         {/* Main Header Bar */}
-        <header className="h-16 px-6 bg-slate-950/20 border-b border-white/5 flex items-center justify-between shrink-0 sticky top-0 backdrop-blur-md z-30">
+        <header className="h-16 px-6 bg-slate-950/20 border-b border-slate-800 flex items-center justify-between shrink-0 sticky top-0 backdrop-blur-md z-30">
           <div className="flex items-center gap-4">
             <button
               onClick={() => setSidebarOpen(true)}
@@ -262,7 +262,7 @@ function PortalLayoutContent({ children }: { children: React.ReactNode }) {
             <h2 className="text-sm font-bold tracking-tight text-white hidden sm:block">
               {getHeaderTitle()}
             </h2>
-            <span className="font-extrabold text-sm tracking-tight bg-gradient-to-r from-white to-slate-300 bg-clip-text text-transparent sm:hidden">
+            <span className="font-extrabold text-sm tracking-tight bg-gradient-to-r from-slate-100 to-slate-300 bg-clip-text text-transparent sm:hidden">
               {student?.branch_name || 'LibrarySaaS'}
             </span>
           </div>
