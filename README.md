@@ -50,7 +50,7 @@ Make sure you have the following installed on your local machine:
 You can run individual workspaces or run the entire frontend + backend stack concurrently.
 
 #### A. Run API Backend and Web Portal Concurrently (Recommended)
-This starts both the API server (on port 5000) and the Next.js Web App (on port 3000):
+This starts both the API server (on port 5000) and the Vite Web App (on port 5173):
 ```bash
 npm run dev
 ```
@@ -69,6 +69,20 @@ npm run dev:web
 ```bash
 npm run dev:mobile
 ```
+
+---
+
+### 🔑 Default Credentials (Seeded Data)
+
+When the backend API starts, it automatically seeds default accounts for development and testing. You can use these credentials to log in:
+
+- **Admin/Owner Account:**
+  - **Email:** `admin@mylibrary.com`
+  - **Password:** `password123`
+
+- **Student Account:**
+  - **Email:** `student@mylibrary.com`
+  - **Password:** `password123`
 
 ---
 
