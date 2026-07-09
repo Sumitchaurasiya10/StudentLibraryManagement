@@ -1,0 +1,203 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: var(--font-inter), sans-serif;
+  --font-display: var(--font-outfit), sans-serif;
+  
+  --color-primary: hsl(262, 83%, 65%);
+  --color-primary-light: hsl(262, 80%, 50%);
+  --color-secondary-bg: var(--secondary-bg);
+  --color-accent-pink: hsl(320, 85%, 65%);
+  
+  --color-status-available: hsl(142, 69%, 45%);
+  --color-status-occupied: hsl(346, 84%, 60%);
+  --color-status-reserved: hsl(47, 95%, 55%);
+  --color-status-maintenance: hsl(215, 20%, 35%);
+
+  /* Dynamic theme colors overriding tailwind slate palette */
+  --color-slate-950: var(--slate-950);
+  --color-slate-900: var(--slate-900);
+  --color-slate-850: var(--slate-850);
+  --color-slate-800: var(--slate-800);
+  --color-slate-700: var(--slate-700);
+  --color-slate-600: var(--slate-600);
+  --color-slate-500: var(--slate-500);
+  --color-slate-400: var(--slate-400);
+  --color-slate-300: var(--slate-300);
+  --color-slate-200: var(--slate-200);
+  --color-slate-100: var(--slate-100);
+}
+
+:root {
+  /* SaaS Light Theme Colors */
+  --background: hsl(210, 20%, 98%);  /* #F8FAFC */
+  --foreground: hsl(221, 39%, 11%);  /* #111827 */
+  
+  --slate-950: hsl(210, 20%, 98%);   /* Main Background #F8FAFC */
+  --slate-900: hsl(0, 0%, 100%);     /* Card Background #FFFFFF */
+  --slate-850: hsl(210, 40%, 96%);   /* Subtle hover/element bg #F1F5F9 */
+  --slate-800: hsl(220, 13%, 91%);   /* Borders #E5E7EB */
+  --slate-700: hsl(210, 30%, 82%);
+  --slate-600: hsl(215, 16%, 50%);
+  --slate-500: hsl(215, 14%, 46%);   /* Muted text #6B7280 */
+  --slate-400: hsl(215, 14%, 40%);
+  --slate-300: hsl(215, 16%, 34%);   /* Secondary text #4B5563 */
+  --slate-200: hsl(221, 39%, 11%);   /* Primary text #111827 */
+  --slate-100: hsl(221, 39%, 11%);   /* Primary text #111827 */
+  
+  --text-white: hsl(221, 39%, 11%);  /* Headings map to dark slate */
+  --text-black: hsl(0, 0%, 100%);
+  
+  --secondary-bg: hsl(210, 40%, 96%); /* Light sidebar/subtle layout bg */
+}
+
+/* Scoped selector to safely map text-white to dark text in Light Mode without altering bg-white background */
+:root .text-white,
+:root svg.text-white {
+  color: var(--foreground) !important;
+}
+
+.dark {
+  /* SaaS Dark Theme Colors */
+  --background: hsl(222, 47%, 11%);  /* #0F172A */
+  --foreground: hsl(210, 20%, 98%);  /* #F8FAFC */
+  
+  --slate-950: hsl(222, 47%, 11%);   /* Main Background #0F172A */
+  --slate-900: hsl(217, 33%, 17%);   /* Card Background #1E293B */
+  --slate-850: hsl(217, 30%, 13%);
+  --slate-800: hsl(215, 25%, 27%);   /* Borders #334155 */
+  --slate-700: hsl(215, 25%, 35%);
+  --slate-600: hsl(215, 16%, 47%);
+  --slate-500: hsl(215, 20%, 65%);   /* Muted text #94A3B8 */
+  --slate-400: hsl(218, 22%, 75%);
+  --slate-300: hsl(218, 22%, 80%);   /* Secondary text #CBD5E1 */
+  --slate-200: hsl(210, 20%, 94%);
+  --slate-100: hsl(210, 20%, 98%);   /* Primary text #F8FAFC */
+  
+  --text-white: hsl(0, 0%, 100%);
+  --text-black: hsl(0, 0%, 0%);
+  
+  --secondary-bg: hsl(217, 33%, 17%); /* Dark sidebar bg */
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+
+/* Scoped transition logic to animate theme transitions cleanly */
+body, aside, header, main, div, button, input, select, textarea, table, th, td, span, a, p, h1, h2, h3, h4, h5, h6 {
+  transition-property: background-color, border-color, text-decoration-color, fill, stroke, color, box-shadow;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  transition-duration: 250ms;
+}
+
+/* Dampen and clean glowing shadows in light mode to SaaS standards */
+:root .shadow-lg,
+:root [class*="shadow-[0_"],
+:root [class*="shadow-lg"] {
+  box-shadow: 0 4px 12px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.05) !important;
+}
+
+:root .shadow-xl,
+:root .shadow-2xl,
+:root [class*="shadow-[0_20px_"],
+:root [class*="shadow-[0_10px_"] {
+  box-shadow: 0 10px 20px -10px rgba(17, 24, 39, 0.08), 0 4px 6px -4px rgba(17, 24, 39, 0.03) !important;
+}
+
+/* Force white text/icons on solid primary/status elements in both themes */
+.bg-primary,
+.bg-primary-light,
+.bg-emerald-500,
+.bg-red-500,
+.bg-amber-500,
+[class*="from-primary"]:not([class*="/"]):not([class*="-bg"]),
+[class*="from-red-"]:not([class*="/"]),
+[class*="from-emerald-"]:not([class*="/"]) {
+  --color-white: #ffffff !important;
+  color: #ffffff !important;
+}
+
+.bg-primary .text-white,
+.bg-primary svg,
+[class*="from-primary"]:not([class*="/"]) .text-white,
+[class*="from-primary"]:not([class*="/"]) svg,
+[class*="from-red-"]:not([class*="/"]) .text-white,
+[class*="from-red-"]:not([class*="/"]) svg,
+[class*="from-emerald-"]:not([class*="/"]) .text-white,
+[class*="from-emerald-"]:not([class*="/"]) svg,
+.bg-emerald-500 .text-white,
+.bg-emerald-500 svg,
+.bg-red-500 .text-white,
+.bg-red-500 svg {
+  --color-white: #ffffff !important;
+  color: #ffffff !important;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-family: var(--font-display);
+}
+
+/* Digital Membership Card Custom Theme-Aware Classes */
+.digital-card-container {
+  background-color: #ffffff;
+  border-color: var(--slate-800);
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+}
+.dark .digital-card-container {
+  background-color: #0B0F19;
+  border-color: #1E293B;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+}
+.digital-card-container:hover {
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.15);
+}
+.dark .digital-card-container:hover {
+  box-shadow: 0 25px 50px -12px rgba(168, 85, 247, 0.2);
+}
+
+.digital-card-header {
+  background-image: linear-gradient(to right, hsla(262, 83%, 65%, 0.15), rgba(255, 255, 255, 0.8), hsla(320, 85%, 65%, 0.15));
+  border-bottom: 1px solid var(--slate-800);
+}
+.dark .digital-card-header {
+  background-image: linear-gradient(to right, hsla(262, 83%, 65%, 0.35), rgba(11, 15, 25, 0.9), hsla(320, 85%, 65%, 0.25));
+  border-bottom: 1px solid #1E293B;
+}
+
+.digital-card-profile-img {
+  border: 1px solid #ffffff;
+}
+.dark .digital-card-profile-img {
+  border: 1px solid #0B0F19;
+}
+
+.digital-card-status-dot {
+  border: 2px solid #ffffff;
+}
+.dark .digital-card-status-dot {
+  border: 2px solid #0B0F19;
+}
+
+.digital-card-qr-container {
+  border: 1px solid var(--slate-800);
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+}
+.dark .digital-card-qr-container {
+  border: 1px solid #1E293B;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+}
+
+@keyframes wiggle {
+  0%, 100% { transform: rotate(0deg); }
+  15% { transform: rotate(-15deg); }
+  30% { transform: rotate(12deg); }
+  45% { transform: rotate(-10deg); }
+  60% { transform: rotate(8deg); }
+  75% { transform: rotate(-4deg); }
+}
+
