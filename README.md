@@ -52,7 +52,7 @@ Make sure you have the following installed on your local machine:
    Create a `.env` file in the root directory (based on the sample config):
    ```env
    PORT=5000
-   DATABASE_URL=postgresql://postgres:sumit@localhost:5432/library_db
+   DATABASE_URL=postgresql://username:password@localhost:5432/library_db
    JWT_SECRET=dev_secret_key_123_please_change
    NODE_ENV=development
    ```
