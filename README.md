@@ -86,17 +86,19 @@ npm run dev:mobile
 
 ---
 
-### 🔑 Default Credentials (Seeded Data)
+### 🔑 Default Credentials & Login URLs
 
-When the backend API starts, it automatically seeds default accounts for development and testing. You can use these credentials to log in:
+When the backend API starts, it automatically seeds default accounts for development and testing. You can access the portals and log in using the following details:
 
-- **Admin/Owner Account:**
-  - **Email:** `admin@mylibrary.com`
-  - **Password:** `password123`
+#### 🖥️ Admin / Owner / Branch Admin Portal
+- **Login URL:** [http://localhost:5173/login](http://localhost:5173/login)
+- **Default Email:** `admin@mylibrary.com`
+- **Default Password:** `password123`
 
-- **Student Account:**
-  - **Email:** `student@mylibrary.com`
-  - **Password:** `password123`
+#### 🎓 Student Portal
+- **Login URL:** [http://localhost:5173/student/login](http://localhost:5173/student/login)
+- **Default Email:** `student@mylibrary.com`
+- **Default Password:** `password123`
 
 ---
 
