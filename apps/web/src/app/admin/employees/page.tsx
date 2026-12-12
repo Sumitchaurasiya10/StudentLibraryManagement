@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { useAuth } from '../../providers';
 import { apiClient } from '../../../lib/api-client';
 import SearchableSelect from '../../../components/SearchableSelect';
@@ -29,7 +30,7 @@ import {
 
 export default function EmployeesPage() {
   const { user } = useAuth();
-  const isSuperAdmin = user?.permissions.includes('admin:all') || user?.role === 'Super Admin';
+  const isSuperAdmin = (Array.isArray(user?.permissions) && user.permissions.includes('admin:all')) || user?.role === 'Super Admin';
   
   // Data lists
   const [employees, setEmployees] = useState<any[]>([]);
@@ -350,51 +351,48 @@ export default function EmployeesPage() {
         <div className="py-12 text-center text-slate-400 text-xs">Synchronizing employee profiles...</div>
       ) : (
         <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl backdrop-blur-md overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[1000px]">
+          <table className="w-full text-left border-separate border-spacing-0">
             <thead>
-              <tr className="border-b border-white/5 text-[10px] uppercase font-bold tracking-widest text-slate-400">
-                <th className="px-4 pb-4 first:pl-0">Name</th>
-                <th className="px-4 pb-4">Email</th>
-                <th className="px-4 pb-4">Mobile</th>
-                <th className="px-4 pb-4">Branch</th>
-                <th className="px-4 pb-4">Monthly Salary</th>
-                <th className="px-4 pb-4">Role</th>
-                <th className="px-4 pb-4">Shift</th>
-                <th className="px-4 pb-4">Status</th>
-                <th className="px-4 pb-4 text-right last:pr-0">Actions</th>
+              <tr className="text-[11px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                <th className="py-4 px-4 pl-6 rounded-l-2xl whitespace-nowrap">Name</th>
+                <th className="py-4 px-4 whitespace-nowrap">Contact</th>
+                <th className="py-4 px-4 whitespace-nowrap">Branch</th>
+                <th className="py-4 px-4 whitespace-nowrap">Role</th>
+                <th className="py-4 px-4 whitespace-nowrap">Status</th>
+                <th className="py-4 px-4 pr-6 text-right rounded-r-2xl whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5 text-sm">
               {filteredEmployees.map((emp) => {
                 return (
                   <tr key={emp.id} className="hover:bg-white/2 transition-colors">
-                    <td className="px-4 py-4 first:pl-0">
-                      <button
-                        onClick={() => openDetailsModal(emp)}
-                        className="font-bold text-white hover:text-primary transition-colors cursor-pointer text-left focus:outline-none truncate max-w-[160px]"
+                    <td className="py-4 px-4 pl-6 whitespace-nowrap">
+                      <Link
+                        href={`/admin/employees/${emp.id}`}
+                        className="font-bold text-slate-800 dark:text-white hover:text-primary dark:hover:text-primary transition-colors cursor-pointer text-left focus:outline-none truncate max-w-[180px] inline-block"
                         title={emp.name}
                       >
                         {emp.name}
-                      </button>
+                      </Link>
                     </td>
-                    <td className="px-4 py-4 text-slate-300 truncate max-w-[180px]" title={emp.email}>{emp.email}</td>
-                    <td className="px-4 py-4 text-slate-400">{emp.mobile}</td>
-                    <td className="px-4 py-4 text-slate-300 text-xs font-semibold truncate max-w-[180px]" title={emp.branch_name || 'Global (Super Admin)'}>
+                    <td className="py-4 px-4">
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-slate-700 dark:text-slate-200 text-xs font-medium truncate max-w-[220px]" title={emp.email}>
+                          {emp.email}
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400 text-[11px] font-mono">
+                          {emp.mobile || '—'}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-4 px-4 text-slate-700 dark:text-slate-300 text-xs font-semibold truncate max-w-[180px]" title={emp.branch_name || 'Global (Super Admin)'}>
                       {emp.branch_name || 'Global (Super Admin)'}
                     </td>
-                    <td className="px-4 py-4 text-slate-200 font-mono text-xs font-semibold">₹{Number(emp.salary || 0).toLocaleString('en-IN')}</td>
-                    <td className="px-4 py-4 font-mono text-xs text-primary font-bold">{emp.role_name}</td>
-                    <td className="px-4 py-4">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                        emp.shift_type === 'night'
-                          ? 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
-                          : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                      }`}>
-                        {emp.shift_type === 'night' ? 'Night Shift' : 'Day Shift'}
-                      </span>
+                    <td className="py-4 px-4 font-mono text-xs text-primary font-bold whitespace-nowrap">
+                      {emp.role_name}
                     </td>
-                    <td className="px-4 py-4">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                    <td className="py-4 px-4 whitespace-nowrap">
+                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider whitespace-nowrap ${
                         emp.is_active 
                           ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' 
                           : 'bg-red-500/10 text-red-400 border border-red-500/20'
@@ -402,28 +400,28 @@ export default function EmployeesPage() {
                         {emp.is_active ? 'Active' : 'Disabled'}
                       </span>
                     </td>
-                    <td className="px-4 py-4 text-right last:pr-0">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          onClick={() => openDetailsModal(emp)}
-                          className="p-1.5 rounded-lg bg-white/5 border border-white/10 text-slate-300 hover:text-white transition-all cursor-pointer"
+                    <td className="py-4 px-4 pr-6 text-right whitespace-nowrap">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Link
+                          href={`/admin/employees/${emp.id}`}
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-primary hover:bg-purple-50 dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/10 transition-all cursor-pointer"
                           title="View Employee Profile"
                         >
                           <Eye className="w-4 h-4" />
-                        </button>
+                        </Link>
                         <button
                           onClick={() => openEditEmployeeModal(emp)}
-                          className="p-1.5 rounded-lg bg-white/5 border border-white/10 text-slate-300 hover:text-white transition-all cursor-pointer"
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/10 transition-all cursor-pointer"
                           title="Edit Employee Details"
                         >
                           <Edit className="w-4 h-4" />
                         </button>
                         <button
                           onClick={() => toggleEmployeeStatus(emp.id, emp.is_active)}
-                          className={`p-1.5 rounded-lg border text-xs cursor-pointer ${
+                          className={`p-1.5 rounded-lg transition-all cursor-pointer ${
                             emp.is_active
-                              ? 'bg-amber-950/20 border-amber-500/10 text-amber-400 hover:bg-amber-950/40'
-                              : 'bg-emerald-950/20 border-emerald-500/10 text-emerald-400 hover:bg-emerald-950/40'
+                              ? 'text-amber-500 hover:bg-amber-50 hover:text-amber-600 dark:text-amber-400 dark:hover:bg-amber-500/20'
+                              : 'text-emerald-500 hover:bg-emerald-50 hover:text-emerald-600 dark:text-emerald-400 dark:hover:bg-emerald-500/20'
                           }`}
                           title={emp.is_active ? 'Disable Employee Account' : 'Enable Employee Account'}
                         >
@@ -431,7 +429,7 @@ export default function EmployeesPage() {
                         </button>
                         <button
                           onClick={() => handleDeleteEmployee(emp.id, emp.name)}
-                          className="p-1.5 rounded-lg bg-red-950/20 border border-red-500/10 text-red-400 hover:bg-red-950/40 transition-all cursor-pointer"
+                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 hover:text-rose-600 dark:text-rose-400 dark:hover:bg-rose-500/20 transition-all cursor-pointer"
                           title="Delete Employee Account"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -443,7 +441,7 @@ export default function EmployeesPage() {
               })}
               {filteredEmployees.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-500">
+                  <td colSpan={6} className="py-12 text-center text-slate-500">
                     No employee accounts found matching this criteria.
                   </td>
                 </tr>
@@ -459,7 +457,7 @@ export default function EmployeesPage() {
           <div onClick={() => setShowDetailsModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-lg bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Users className="w-5 h-5 text-primary" /> Employee profile detail
               </h3>
               <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
@@ -478,7 +476,7 @@ export default function EmployeesPage() {
                     {selectedEmployeeDetails.name.charAt(0)}
                   </div>
                   <div>
-                    <h4 className="font-bold text-white text-base">{selectedEmployeeDetails.name}</h4>
+                    <h4 className="font-bold text-slate-900 dark:text-white text-base">{selectedEmployeeDetails.name}</h4>
                     <p className="text-xs text-primary font-mono font-bold uppercase tracking-wider">{selectedEmployeeDetails.role_name}</p>
                   </div>
                 </div>
@@ -558,7 +556,7 @@ export default function EmployeesPage() {
           <div onClick={() => setShowEmployeeModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-md bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Users className="w-5 h-5 text-primary" /> Add Staff Member
               </h3>
               <p className="text-xs text-slate-400 mt-1">Register new employee accounts and assign custom roles</p>
@@ -712,7 +710,7 @@ export default function EmployeesPage() {
           <div onClick={() => setShowEditEmployeeModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-md bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Edit className="w-5 h-5 text-primary" /> Edit Staff details
               </h3>
               <p className="text-xs text-slate-400 mt-1">Update employee profile values and dynamic settings roles</p>

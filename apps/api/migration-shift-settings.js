@@ -1,12 +1,26 @@
 const { Client } = require('pg');
-require('dotenv').config();
+const path = require('path');
+const dotenv = require('dotenv');
+
+dotenv.config();
+dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
+
+const dbUrl = process.env.DATABASE_URL;
+
+if (!dbUrl || dbUrl.trim() === '') {
+  console.error('FATAL ERROR: DATABASE_URL environment variable is missing.');
+  process.exit(1);
+}
 
 async function run() {
+  const isNeon = dbUrl.includes('.neon.tech');
   const client = new Client({
-    connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/library_db'
+    connectionString: dbUrl,
+    ssl: isNeon ? { rejectUnauthorized: false } : false
   });
   await client.connect();
-  console.log('Connected to PG');
+  console.log('Connected to Database');
 
   // Create table
   await client.query(`

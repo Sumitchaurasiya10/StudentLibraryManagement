@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
+  Animated,
   StyleSheet,
   Text,
   View,
@@ -13,6 +14,7 @@ import {
 import { COLORS, SPACING, BORDER_RADIUS } from '../constants/theme';
 import { fontScale, moderateScale } from '../utils/layout';
 import { apiClient } from '../api/client';
+import { useTheme } from '../context/ThemeContext';
 import { Info, CheckCircle2, X } from 'lucide-react-native';
 
 interface Floor {
@@ -40,7 +42,8 @@ interface Seat {
   base_price: string | number;
 }
 
-export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
+export const SeatLayoutScreen: React.FC<{ isDark?: boolean }> = () => {
+  const { themeColors, animatedColors } = useTheme();
 
   // Seating States
   const [floors, setFloors] = useState<Floor[]>([]);
@@ -62,8 +65,6 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
   // Result success state
   const [successModalVisible, setSuccessModalVisible] = useState(false);
-
-  const themeColors = isDark ? COLORS.dark : COLORS.light;
 
   useEffect(() => {
     fetchSeatingLayout();
@@ -173,21 +174,21 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
   if (loading) {
     return (
-      <View style={[styles.center, { backgroundColor: themeColors.background }]}>
-        <ActivityIndicator size="large" color={COLORS.primary} />
-      </View>
+      <Animated.View style={[styles.center, { backgroundColor: animatedColors.background }]}>
+        <ActivityIndicator size="large" color={themeColors.primary} />
+      </Animated.View>
     );
   }
 
   return (
-    <View style={[styles.container, { backgroundColor: themeColors.background }]}>
+    <Animated.View style={[styles.container, { backgroundColor: animatedColors.background }]}>
       {/* Current Seat Banner */}
-      <View style={[styles.banner, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
-        <Info size={14} color={COLORS.primary} style={styles.bannerIcon} />
-        <Text style={[styles.bannerText, { color: themeColors.text }]}>
+      <Animated.View style={[styles.banner, { backgroundColor: animatedColors.surface, borderColor: animatedColors.border }]}>
+        <Info size={14} color={themeColors.primary} style={styles.bannerIcon} />
+        <Animated.Text style={[styles.bannerText, { color: animatedColors.text }]}>
           Current Seat: {currentSeat ? `Seat ${currentSeat.seat_number}` : 'None Assigned'}
-        </Text>
-      </View>
+        </Animated.Text>
+      </Animated.View>
 
       {/* Floor Selection Tabs */}
       <View style={styles.floorTabsContainer}>
@@ -200,7 +201,10 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                 onPress={() => handleSelectFloor(floor.id)}
                 style={[
                   styles.tab,
-                  { backgroundColor: isSelected ? COLORS.primary : themeColors.surface, borderColor: themeColors.border }
+                  {
+                    backgroundColor: isSelected ? themeColors.buttonBg : themeColors.surface,
+                    borderColor: isSelected ? themeColors.buttonBg : themeColors.border,
+                  }
                 ]}
               >
                 <Text style={[styles.tabText, { color: isSelected ? '#ffffff' : themeColors.textSecondary }]}>
@@ -226,10 +230,13 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                     onPress={() => setSelectedRoomId(room.id)}
                     style={[
                       styles.roomChip,
-                      { backgroundColor: isSelected ? COLORS.primaryLight : themeColors.surface, borderColor: isSelected ? COLORS.primary : themeColors.border }
+                      {
+                        backgroundColor: isSelected ? themeColors.accentSoft : themeColors.surface,
+                        borderColor: isSelected ? themeColors.primary : themeColors.border,
+                      }
                     ]}
                   >
-                    <Text style={[styles.roomChipText, { color: isSelected ? COLORS.primaryDark : themeColors.textSecondary }]}>
+                    <Text style={[styles.roomChipText, { color: isSelected ? themeColors.tabActiveTint : themeColors.textSecondary }]}>
                       {room.name}
                     </Text>
                   </TouchableOpacity>
@@ -241,7 +248,7 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
       {/* Seating Grid Map */}
       <ScrollView contentContainerStyle={styles.gridScroll}>
-        <View style={[styles.mapContainer, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
+        <Animated.View style={[styles.mapContainer, { backgroundColor: animatedColors.surface, borderColor: animatedColors.border }]}>
           <Text style={[styles.mapLabel, { color: themeColors.textMuted }]}>ROOM SEAT SCHEMATIC</Text>
 
           {filteredSeats.length > 0 ? (
@@ -249,16 +256,16 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
               {filteredSeats.map(seat => {
                 const isMySeat = seat.id === assignedSeatId;
                 const isAvailable = seat.status === 'available';
-                
+
                 let seatBg = themeColors.surfaceLight;
                 let borderClr = themeColors.border;
-                
+
                 if (isMySeat) {
-                  seatBg = COLORS.primary;
-                  borderClr = COLORS.primaryDark;
+                  seatBg = themeColors.buttonBg;
+                  borderClr = themeColors.primary;
                 } else if (isAvailable) {
-                  seatBg = COLORS.successBg;
-                  borderClr = 'rgba(16, 185, 129, 0.3)';
+                  seatBg = themeColors.successBg;
+                  borderClr = themeColors.success;
                 } else {
                   seatBg = themeColors.surfaceLight;
                   borderClr = themeColors.border;
@@ -273,7 +280,7 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   >
                     <Text style={[
                       styles.seatLabelText,
-                      { color: isMySeat ? '#ffffff' : isAvailable ? COLORS.success : themeColors.textMuted }
+                      { color: isMySeat ? '#ffffff' : isAvailable ? themeColors.success : themeColors.textMuted }
                     ]}>
                       {seat.seat_number.replace('SL-', '')}
                     </Text>
@@ -288,21 +295,21 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           )}
 
           {/* Grid Legend */}
-          <View style={styles.legendContainer}>
+          <View style={[styles.legendContainer, { borderTopColor: themeColors.borderSubtle }]}>
             <View style={styles.legendItem}>
-              <View style={[styles.legendBox, { backgroundColor: COLORS.primary }]} />
+              <View style={[styles.legendBox, { backgroundColor: themeColors.buttonBg }]} />
               <Text style={[styles.legendText, { color: themeColors.textSecondary }]}>Current</Text>
             </View>
             <View style={styles.legendItem}>
-              <View style={[styles.legendBox, { backgroundColor: COLORS.successBg, borderColor: 'rgba(16, 185, 129, 0.3)', borderWidth: 1 }]} />
+              <View style={[styles.legendBox, { backgroundColor: themeColors.successBg, borderColor: themeColors.success, borderWidth: 1 }]} />
               <Text style={[styles.legendText, { color: themeColors.textSecondary }]}>Available</Text>
             </View>
             <View style={styles.legendItem}>
-              <View style={[styles.legendBox, { backgroundColor: themeColors.surfaceLight }]} />
+              <View style={[styles.legendBox, { backgroundColor: themeColors.surfaceLight, borderColor: themeColors.border, borderWidth: 1 }]} />
               <Text style={[styles.legendText, { color: themeColors.textSecondary }]}>Occupied</Text>
             </View>
           </View>
-        </View>
+        </Animated.View>
       </ScrollView>
 
       {/* Migration Modal */}
@@ -331,7 +338,7 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
               <Text style={{ color: themeColors.textSecondary, fontWeight: '700' }}>➔</Text>
               <View style={styles.pathItem}>
                 <Text style={[styles.pathLabel, { color: themeColors.textSecondary }]}>To Selected</Text>
-                <Text style={[styles.pathValue, { color: COLORS.success }]}>{selectedSeat?.seat_number || 'N/A'}</Text>
+                <Text style={[styles.pathValue, { color: themeColors.success }]}>{selectedSeat?.seat_number || 'N/A'}</Text>
               </View>
             </View>
 
@@ -347,14 +354,14 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                 numberOfLines={3}
                 style={[styles.textArea, { color: themeColors.text, borderColor: themeColors.border, backgroundColor: themeColors.surfaceLight }]}
               />
-              {formError ? <Text style={styles.errorText}>{formError}</Text> : null}
+              {formError ? <Text style={[styles.errorText, { color: themeColors.danger }]}>{formError}</Text> : null}
             </View>
 
             {/* Submit Button */}
             <TouchableOpacity
               onPress={handleRequestMigration}
               disabled={submitting}
-              style={[styles.submitBtn, { backgroundColor: COLORS.primary }]}
+              style={[styles.submitBtn, { backgroundColor: themeColors.buttonBg }]}
               activeOpacity={0.85}
             >
               {submitting ? (
@@ -376,21 +383,21 @@ export const SeatLayoutScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
       >
         <View style={styles.modalOverlay}>
           <View style={[styles.successModalCard, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
-            <CheckCircle2 size={moderateScale(42)} color={COLORS.success} />
+            <CheckCircle2 size={moderateScale(42)} color={themeColors.success} />
             <Text style={[styles.successTitle, { color: themeColors.text }]}>Migration Request Submitted</Text>
             <Text style={[styles.successText, { color: themeColors.textSecondary }]}>
               Your seat change request is pending approval by the library administration. We will notify you once reviewed.
             </Text>
             <TouchableOpacity
               onPress={() => setSuccessModalVisible(false)}
-              style={[styles.dismissBtn, { backgroundColor: COLORS.success }]}
+              style={[styles.dismissBtn, { backgroundColor: themeColors.success }]}
             >
               <Text style={styles.dismissBtnText}>Close</Text>
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
-    </View>
+    </Animated.View>
   );
 };
 

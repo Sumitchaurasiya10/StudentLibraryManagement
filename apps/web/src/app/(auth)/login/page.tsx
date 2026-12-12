@@ -1,155 +1,263 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Settings, Mail, Building2, UserCheck, CreditCard, BarChart3 } from 'lucide-react';
 import { useAuth } from '../../providers';
-import { Mail, Lock, Library, Loader2, AlertCircle, Eye, EyeOff } from 'lucide-react';
-import Link from 'next/link';
+import { BRAND } from '../../../config/brand';
+import { StudyNestLogo } from '../../../components/brand/StudyNestLogo';
+import { AuthLayout } from '../../../components/auth/AuthLayout';
+import { AuthCard } from '../../../components/auth/AuthCard';
+import { AuthInput } from '../../../components/auth/AuthInput';
+import { PasswordInput } from '../../../components/auth/PasswordInput';
+import { RememberMe } from '../../../components/auth/RememberMe';
+import { ForgotPassword } from '../../../components/auth/ForgotPassword';
+import { AuthButton } from '../../../components/auth/AuthButton';
+import { ContactSupportTrigger } from '../../../components/auth/ContactSupportModal';
+import { ManagementLoginBackground } from '../../../components/auth/ManagementLoginBackground';
 
-export default function LoginPage() {
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const REMEMBERED_EMAIL_KEY = 'studynest_remembered_email';
+const REMEMBER_PREF_KEY = 'studynest_remember_pref';
+
+export default function ManagementLoginPage() {
   const { login } = useAuth();
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
+
+  const submittingRef = useRef(false);
+
+  // Restore non-sensitive remembered work email and checkbox preference (never stores passwords)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try {
+        const savedPref = localStorage.getItem(REMEMBER_PREF_KEY);
+        const savedEmail = localStorage.getItem(REMEMBERED_EMAIL_KEY);
+        if (savedPref === 'false') {
+          setRememberMe(false);
+        } else if (savedEmail) {
+          setEmail(savedEmail);
+          setRememberMe(true);
+        }
+      } catch {
+        // Ignore storage access errors
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const validateForm = (): boolean => {
+    const nextErrors: { email?: string; password?: string } = {};
+    const trimmedEmail = email.trim();
+
+    if (!trimmedEmail) {
+      nextErrors.email = 'Work email address is required.';
+    } else if (!EMAIL_REGEX.test(trimmedEmail)) {
+      nextErrors.email = 'Please enter a valid work email address.';
+    }
+
+    if (!password) {
+      nextErrors.password = 'Password is required.';
+    }
+
+    setFieldErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email || !password) {
-      setError('Please fill in all fields.');
-      return;
-    }
+    if (submittingRef.current || loading) return;
 
-    setLoading(true);
     setError(null);
+    if (!validateForm()) return;
+
+    submittingRef.current = true;
+    setLoading(true);
 
     try {
-      await login(email, password);
-      window.location.href = '/admin';
-    } catch (err: any) {
+      const authenticatedUser = await login(email.trim(), password, rememberMe, 'management');
+
+      try {
+        localStorage.setItem(REMEMBER_PREF_KEY, String(rememberMe));
+        if (rememberMe) {
+          localStorage.setItem(REMEMBERED_EMAIL_KEY, email.trim());
+        } else {
+          localStorage.removeItem(REMEMBERED_EMAIL_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      // Redirect according to backend-assigned role
+      if (
+        authenticatedUser?.role === 'Platform Admin' ||
+        authenticatedUser?.permissions?.includes('platform:manage')
+      ) {
+        window.location.href = '/platform/dashboard';
+      } else if (authenticatedUser?.role === 'student') {
+        window.location.href = '/student/dashboard';
+      } else {
+        window.location.href = '/admin';
+      }
+    } catch (err: unknown) {
+      const apiErr = err as {
+        response?: { data?: { message?: string; errors?: { message?: string }[] } };
+        userFriendlyMessage?: string;
+      };
       setError(
-        err.response?.data?.message || 
-        'Failed to connect to the login server. Please verify your credentials and tenant domain.'
+        apiErr?.response?.data?.message ||
+          apiErr?.response?.data?.errors?.[0]?.message ||
+          apiErr?.userFriendlyMessage ||
+          'Failed to authenticate. Please verify your work email and password.'
       );
       setLoading(false);
+      submittingRef.current = false;
     }
   };
 
+  const operationalHighlights = [
+    { icon: Building2, label: 'Manage Branches' },
+    { icon: UserCheck, label: 'Track Attendance' },
+    { icon: CreditCard, label: 'Manage Students & Billing' },
+    { icon: BarChart3, label: 'Billing & Analytics' },
+  ];
+
   return (
-    <div className="min-h-screen flex items-center justify-center px-4 relative overflow-hidden bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-950/40 via-[hsl(217,33%,4%)] to-[hsl(217,33%,4%)]">
-      {/* Decorative Blur Orbs */}
-      <div className="absolute top-[-10%] left-[-10%] w-[350px] h-[350px] rounded-full bg-primary/20 blur-[100px] pointer-events-none" />
-      <div className="absolute bottom-[-10%] right-[-10%] w-[350px] h-[350px] rounded-full bg-accent-pink/15 blur-[100px] pointer-events-none" />
-
-      <div className="w-full max-w-md">
-        {/* Logo / Brand Header */}
-        <div className="flex flex-col items-center mb-8">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-primary to-accent-pink flex items-center justify-center shadow-[0_0_20px_rgba(168,85,247,0.4)] mb-4 border border-white/10 animate-pulse">
-            <Library className="w-7 h-7 text-white" />
+    <AuthLayout
+      variant="management"
+      background={<ManagementLoginBackground />}
+      maxWidthClass="max-w-6xl"
+      footerTagline="Manage Smarter. Operate Better. Grow Faster."
+      footerLeft={
+        <div className="flex items-center gap-4 lg:gap-5 text-[#172D35] dark:text-[#B4CAC7] font-semibold">
+          <div className="flex items-center gap-1.5">
+            <span className="w-6 h-6 rounded-lg bg-[#E7F5F1] dark:bg-[#168B89]/25 flex items-center justify-center text-[#168B89] dark:text-[#55D0C6]">
+              <Building2 className="w-3.5 h-3.5" />
+            </span>
+            <span className="text-[11px]">Manage Branches</span>
           </div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-white mb-1 bg-gradient-to-r from-white via-slate-200 to-slate-400 bg-clip-text text-transparent">
-            LibrarySaaS
-          </h1>
-          <p className="text-sm text-slate-400">
-            Student Library Management Portal
-          </p>
+          <div className="flex items-center gap-1.5">
+            <span className="w-6 h-6 rounded-lg bg-[#E7F5F1] dark:bg-[#168B89]/25 flex items-center justify-center text-[#168B89] dark:text-[#55D0C6]">
+              <UserCheck className="w-3.5 h-3.5" />
+            </span>
+            <span className="text-[11px]">Track Attendance</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-6 h-6 rounded-lg bg-[#E7F5F1] dark:bg-[#168B89]/25 flex items-center justify-center text-[#168B89] dark:text-[#55D0C6]">
+              <BarChart3 className="w-3.5 h-3.5" />
+            </span>
+            <span className="text-[11px]">Billing &amp; Analytics</span>
+          </div>
+        </div>
+      }
+    >
+      <div className="grid grid-cols-1 lg:grid-cols-12 items-center gap-6 lg:gap-10">
+        {/* Left Zone: StudyNest Logo + Display Tagline + Operational Highlights */}
+        <div className="lg:col-span-6 flex flex-col items-center lg:items-start text-center lg:text-left lg:pb-20">
+          <StudyNestLogo
+            bareMark
+            size="lg"
+            subtitle={BRAND.tagline}
+          />
+
+          <div className="mt-5 sm:mt-6 max-w-md">
+            <h1 className="text-2xl sm:text-3xl lg:text-[34px] font-extrabold tracking-tight text-[#172D35] dark:text-[#EDF7F5] leading-[1.15]">
+              Manage Smarter.
+              <span className="block text-[#168B89] dark:text-[#55D0C6]">
+                Operate Better.
+              </span>
+            </h1>
+            <svg viewBox="0 0 220 10" fill="none" className="w-44 h-2.5 mt-1.5 mx-auto lg:mx-0">
+              <path
+                d="M2 8C72 2 148 2 218 7"
+                stroke="#55D0C6"
+                strokeWidth="3"
+                strokeLinecap="round"
+              />
+            </svg>
+          </div>
+
+          {/* Operational Highlight List (beside workspace laptop on desktop) */}
+          <div className="hidden md:grid grid-cols-2 lg:grid-cols-1 gap-2.5 mt-5 lg:ml-auto lg:mr-6 bg-white/65 dark:bg-[#162C33]/70 backdrop-blur-md border border-[#CBE6E0] dark:border-[#315057] rounded-2xl p-3.5 shadow-sm">
+            {operationalHighlights.map((item) => {
+              const Icon = item.icon;
+              return (
+                <div key={item.label} className="flex items-center gap-2.5 text-xs font-bold text-[#172D35] dark:text-[#EDF7F5]">
+                  <span className="w-7 h-7 rounded-full bg-[#E7F5F1] dark:bg-[#168B89]/25 border border-[#C7EAE2] dark:border-[#55D0C6]/30 flex items-center justify-center text-[#168B89] dark:text-[#55D0C6] shrink-0">
+                    <Icon className="w-3.5 h-3.5" />
+                  </span>
+                  <span>{item.label}</span>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Card Form */}
-        <div className="bg-slate-900/40 backdrop-blur-xl border border-white/5 rounded-3xl p-8 shadow-[0_8px_32px_rgba(0,0,0,0.37)]">
-          <h2 className="text-xl font-semibold text-white mb-6">
-            Sign In to your Desk
-          </h2>
+        {/* Right Zone: Management Portal Card */}
+        <div className="lg:col-span-6 flex flex-col items-center lg:items-end justify-center">
+          <AuthCard
+            badge="Management Portal"
+            heading="Welcome to StudyNest!"
+            subtitle="Sign in to manage your study centre."
+            icon={<Settings className="w-5 h-5" />}
+            error={error}
+            footer={<ContactSupportTrigger audience="management" />}
+          >
+            <form onSubmit={handleSubmit} noValidate className="space-y-4">
+              <AuthInput
+                id="management-email"
+                name="email"
+                type="email"
+                label="Work Email Address"
+                icon={<Mail className="w-4.5 h-4.5" />}
+                placeholder="Enter your work email"
+                autoComplete="email"
+                value={email}
+                error={fieldErrors.email}
+                onChange={(val) => {
+                  setEmail(val);
+                  if (fieldErrors.email) {
+                    setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                  }
+                  if (error) setError(null);
+                }}
+              />
 
-          {error && (
-            <div className="mb-6 p-4 rounded-xl bg-red-950/40 border border-red-500/20 text-red-200 text-sm flex items-start gap-3">
-              <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
+              <PasswordInput
+                id="management-password"
+                value={password}
+                error={fieldErrors.password}
+                onChange={(val) => {
+                  setPassword(val);
+                  if (fieldErrors.password) {
+                    setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                  }
+                  if (error) setError(null);
+                }}
+              />
 
-          <form onSubmit={handleSubmit} className="space-y-5">
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                Work Email Address
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-slate-400">
-                  <Mail className="w-5 h-5" />
-                </div>
-                <input
-                  suppressHydrationWarning={true}
-                  type="email"
-                  required
-                  placeholder="admin@mylibrary.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="block w-full pl-11 pr-4 py-3 bg-slate-950/60 border border-white/5 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200 text-sm"
+              <div className="flex items-center justify-between pt-0.5">
+                <RememberMe
+                  id="management-remember-me"
+                  checked={rememberMe}
+                  onChange={setRememberMe}
                 />
+                <ForgotPassword href="/reset-password?portal=management" />
               </div>
-            </div>
 
-            <div>
-              <div className="flex justify-between items-center mb-2">
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                  Password
-                </label>
-                <Link
-                  href="/reset-password"
-                  className="text-xs text-primary hover:text-accent-pink transition-colors font-medium"
-                >
-                  Forgot Password?
-                </Link>
-              </div>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-slate-400">
-                  <Lock className="w-5 h-5" />
-                </div>
-                <input
-                  suppressHydrationWarning={true}
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  placeholder="••••••••"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="block w-full pl-11 pr-12 py-3 bg-slate-950/60 border border-white/5 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200 text-sm"
-                />
-                <button
-                  suppressHydrationWarning={true}
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-4 flex items-center text-slate-400 hover:text-white transition-colors"
-                >
-                  {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                </button>
-              </div>
-            </div>
-
-            <button
-              suppressHydrationWarning={true}
-              type="submit"
-              disabled={loading}
-              className="w-full mt-2 py-3 px-4 bg-gradient-to-r from-primary to-accent-pink text-white font-medium rounded-xl hover:opacity-95 focus:outline-none focus:ring-2 focus:ring-primary/50 disabled:opacity-50 transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer shadow-[0_4px_12px_rgba(168,85,247,0.2)]"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>Authenticating...</span>
-                </>
-              ) : (
-                <span>Sign In</span>
-              )}
-            </button>
-          </form>
-        </div>
-
-        {/* Footer Info */}
-        <div className="text-center mt-6">
-          <p className="text-xs text-slate-500">
-            Powered by LibrarySaaS Operations Platform. All Rights Reserved.
-          </p>
+              <AuthButton
+                label="Sign In"
+                loadingLabel="Signing in..."
+                loading={loading}
+              />
+            </form>
+          </AuthCard>
         </div>
       </div>
-    </div>
+    </AuthLayout>
   );
 }

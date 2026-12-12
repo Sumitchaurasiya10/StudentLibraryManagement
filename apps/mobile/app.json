@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Downtown Library",
+    "name": "StudyNest",
     "slug": "library-saas-student",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -9,7 +9,7 @@
     "splash": {
       "image": "./src/assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#020617"
+      "backgroundColor": "#101F25"
     },
     "ios": {
       "supportsTablet": true
@@ -17,7 +17,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./src/assets/adaptive-icon.png",
-        "backgroundColor": "#020617"
+        "backgroundColor": "#101F25"
       }
     },
     "web": {

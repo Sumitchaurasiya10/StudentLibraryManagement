@@ -64,14 +64,36 @@ export const createStudent = async (req: Request, res: Response) => {
       return res.status(403).json({ success: false, message: 'Unauthorized branch selection.' });
     }
 
-    // 1. Generate customized Student ID Card number (e.g. STU-2026-XXXX)
+    // 1. Generate customized Student ID Card number (e.g. STU-2026-XXXX) with collision protection
     const year = new Date().getFullYear();
-    const countResult = await query(
-      "SELECT count(*) as total FROM students WHERE student_id_card LIKE $1",
-      [`STU-${year}-%`]
+    const prefix = `STU-${year}-`;
+    const existingCardsRes = await query(
+      "SELECT student_id_card FROM students WHERE student_id_card LIKE $1 ORDER BY student_id_card DESC LIMIT 100",
+      [`${prefix}%`]
     );
-    const count = parseInt(countResult.rows[0].total) + 1;
-    const studentIdCard = `STU-${year}-${count.toString().padStart(4, '0')}`;
+    let maxNum = 0;
+    if (existingCardsRes.rows.length > 0) {
+      for (const row of existingCardsRes.rows) {
+        const numPart = parseInt(row.student_id_card.replace(prefix, ''), 10);
+        if (!isNaN(numPart) && numPart > maxNum) {
+          maxNum = numPart;
+        }
+      }
+    }
+    let studentIdCard = '';
+    let nextNum = maxNum + 1;
+    while (true) {
+      const candidate = `${prefix}${nextNum.toString().padStart(4, '0')}`;
+      const check = await query(
+        'SELECT id FROM students WHERE student_id_card = $1',
+        [candidate]
+      );
+      if (check.rows.length === 0) {
+        studentIdCard = candidate;
+        break;
+      }
+      nextNum++;
+    }
 
     // 2. Transaction for student registration and seat occupying
     const dbClient = await client.connect();
@@ -161,6 +183,7 @@ export const createStudent = async (req: Request, res: Response) => {
       }
 
       await dbClient.query('COMMIT');
+      invalidateStudentCache(req.tenantId);
 
       res.status(201).json({
         success: true,
@@ -182,6 +205,32 @@ export const createStudent = async (req: Request, res: Response) => {
   }
 };
 
+// In-memory caching and versioning for lightning-fast 304 responses and deduplication
+interface StudentCacheEntry {
+  etag: string;
+  payload: any;
+  expiresAt: number;
+}
+
+const studentCache = new Map<string, StudentCacheEntry>();
+const tenantStudentVersions = new Map<string, number>();
+
+/**
+ * Invalidate student cache on tenant mutations (create, update, delete)
+ */
+export const invalidateStudentCache = (tenantId?: string) => {
+  if (tenantId) {
+    tenantStudentVersions.set(tenantId, Date.now());
+    for (const key of studentCache.keys()) {
+      if (key.startsWith(`${tenantId}:`)) {
+        studentCache.delete(key);
+      }
+    }
+  } else {
+    studentCache.clear();
+  }
+};
+
 export const getStudents = async (req: Request, res: Response) => {
   try {
     const {
@@ -193,70 +242,100 @@ export const getStudents = async (req: Request, res: Response) => {
       limit = 10
     } = req.query;
 
-    const pageNum = Number(page);
-    const limitNum = Number(limit);
+    const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
+    const parsedLimit = parseInt(String(limit), 10) || 10;
+    const limitNum = Math.min(1000, Math.max(1, parsedLimit));
     const offset = (pageNum - 1) * limitNum;
+
+    const tenantId = req.tenantId || 'default';
+    const version = tenantStudentVersions.get(tenantId) || 1;
+    const effectiveBranchId = req.user?.branchId || branchId || 'all';
+    const cacheKey = `${tenantId}:${version}:${search || ''}:${status || ''}:${shiftId || ''}:${effectiveBranchId}:${pageNum}:${limitNum}`;
+    const etag = `W/"students-${cacheKey}"`;
+
+    // In-Memory Cache Hit: avoid repeated SQL queries for identical concurrent/recent reads
+    const cached = studentCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.setHeader('ETag', etag);
+      return res.status(200).json(cached.payload);
+    }
 
     const params: any[] = [req.tenantId];
     let queryIndex = 2;
 
-    let filterSql = `
+    let whereSql = `WHERE b.tenant_id = $1`;
+
+    if (search) {
+      whereSql += ` AND (s.name ILIKE $${queryIndex} OR s.mobile ILIKE $${queryIndex} OR s.student_id_card ILIKE $${queryIndex})`;
+      params.push(`%${search}%`);
+      queryIndex++;
+    }
+
+    if (status) {
+      whereSql += ` AND s.status = $${queryIndex}`;
+      params.push(status);
+      queryIndex++;
+    }
+
+    if (shiftId) {
+      whereSql += ` AND s.assigned_shift_id = $${queryIndex}`;
+      params.push(shiftId);
+      queryIndex++;
+    }
+
+    if (req.user?.branchId) {
+      whereSql += ` AND s.branch_id = $${queryIndex}`;
+      params.push(req.user.branchId);
+      queryIndex++;
+    } else if (branchId) {
+      whereSql += ` AND s.branch_id = $${queryIndex}`;
+      params.push(branchId);
+      queryIndex++;
+    }
+
+    // 1. Optimized Count Query: Avoid unnecessary joins (seats, rooms, shifts)
+    const countSql = `
+      SELECT COUNT(*) as total 
+      FROM students s
+      JOIN branches b ON s.branch_id = b.id
+      ${whereSql}
+    `;
+    const countResult = await query(countSql, params);
+    const total = parseInt(countResult.rows[0].total, 10);
+
+    // 2. Optimized Data Query with LATERAL join for latest subscription due amount
+    const dataSql = `
+      SELECT 
+        s.id, s.branch_id, s.tenant_id, s.student_id_card, s.name, s.mobile, s.email, 
+        s.address, s.aadhaar_number, s.emergency_contact, s.assigned_seat_id, 
+        s.assigned_shift_id, s.status, s.admission_date, s.created_at, s.updated_at,
+        b.name as branch_name, se.seat_number, sh.name as shift_name,
+        se.room_id as assigned_room_id, r.floor_id as assigned_floor_id,
+        st.name as seat_type_name, st.base_price as seat_type_price,
+        st.is_premium as seat_type_is_premium, st.has_locker as seat_type_has_locker,
+        COALESCE(sub.due_amount, 0) as current_due_amount
       FROM students s
       JOIN branches b ON s.branch_id = b.id
       LEFT JOIN seats se ON s.assigned_seat_id = se.id
       LEFT JOIN seat_types st ON se.seat_type_id = st.id
       LEFT JOIN rooms r ON se.room_id = r.id
       LEFT JOIN shifts sh ON s.assigned_shift_id = sh.id
-      WHERE b.tenant_id = $1
-    `;
-
-    if (search) {
-      filterSql += ` AND (s.name ILIKE $${queryIndex} OR s.mobile ILIKE $${queryIndex} OR s.student_id_card ILIKE $${queryIndex})`;
-      params.push(`%${search}%`);
-      queryIndex++;
-    }
-
-    if (status) {
-      filterSql += ` AND s.status = $${queryIndex}`;
-      params.push(status);
-      queryIndex++;
-    }
-
-    if (shiftId) {
-      filterSql += ` AND s.assigned_shift_id = $${queryIndex}`;
-      params.push(shiftId);
-      queryIndex++;
-    }
-
-    if (req.user?.branchId) {
-      filterSql += ` AND s.branch_id = $${queryIndex}`;
-      params.push(req.user.branchId);
-      queryIndex++;
-    } else if (branchId) {
-      filterSql += ` AND s.branch_id = $${queryIndex}`;
-      params.push(branchId);
-      queryIndex++;
-    }
-
-    // Count query
-    const countResult = await query(`SELECT COUNT(*) as total ${filterSql}`, params);
-    const total = parseInt(countResult.rows[0].total);
-
-    // Data query
-    const dataSql = `
-      SELECT s.*, b.name as branch_name, se.seat_number, sh.name as shift_name,
-             se.room_id as assigned_room_id, r.floor_id as assigned_floor_id,
-             st.name as seat_type_name, st.base_price as seat_type_price,
-             st.is_premium as seat_type_is_premium, st.has_locker as seat_type_has_locker
-      ${filterSql}
+      LEFT JOIN LATERAL (
+        SELECT ss.due_amount
+        FROM student_subscriptions ss
+        WHERE ss.student_id = s.id
+        ORDER BY ss.created_at DESC
+        LIMIT 1
+      ) sub ON true
+      ${whereSql}
       ORDER BY s.created_at DESC
       LIMIT $${queryIndex} OFFSET $${queryIndex + 1}
     `;
-    params.push(limitNum, offset);
+    const dataParams = [...params, limitNum, offset];
 
-    const studentsResult = await query(dataSql, params);
+    const studentsResult = await query(dataSql, dataParams);
 
-    res.status(200).json({
+    const responsePayload = {
       success: true,
       students: studentsResult.rows,
       pagination: {
@@ -265,7 +344,18 @@ export const getStudents = async (req: Request, res: Response) => {
         limit: limitNum,
         pages: Math.ceil(total / limitNum),
       }
+    };
+
+    // Store in-memory cache with 30s TTL
+    studentCache.set(cacheKey, {
+      etag,
+      payload: responsePayload,
+      expiresAt: Date.now() + 30000,
     });
+
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'private, no-cache');
+    res.status(200).json(responsePayload);
   } catch (err) {
     console.error('Error fetching students:', err);
     res.status(500).json({ success: false, message: 'Failed to fetch students.' });
@@ -443,7 +533,17 @@ export const updateStudent = async (req: Request, res: Response) => {
       `;
 
       const result = await dbClient.query(updateQuery, values);
+
+      // If student has an active attendance session, update the seat reference consistently without restarting session
+      if (finalSeatId !== undefined) {
+        await dbClient.query(
+          `UPDATE attendance_sessions SET seat_id = $1 WHERE student_id = $2 AND check_out_time IS NULL`,
+          [finalSeatId, studentId]
+        );
+      }
+
       await dbClient.query('COMMIT');
+      invalidateStudentCache(req.tenantId);
 
       res.status(200).json({
         success: true,
@@ -492,17 +592,19 @@ export const deleteStudent = async (req: Request, res: Response) => {
         throw new Error('Unauthorized student access for this branch.');
       }
 
-      // Free assigned seat
+      // Free assigned seat & allocations
       if (student.assigned_seat_id) {
         await dbClient.query(
           `UPDATE seats SET status = 'available' WHERE id = $1`,
           [student.assigned_seat_id]
         );
       }
+      await dbClient.query('DELETE FROM seat_allocations WHERE student_id = $1', [studentId]);
 
       // Delete Student
       await dbClient.query('DELETE FROM students WHERE id = $1', [studentId]);
       await dbClient.query('COMMIT');
+      invalidateStudentCache(req.tenantId);
 
       res.status(200).json({
         success: true,
@@ -550,5 +652,225 @@ export const bulkExportStudents = async (req: Request, res: Response) => {
   } catch (err) {
     console.error('Export error:', err);
     res.status(500).json({ success: false, message: 'Failed to export CSV.' });
+  }
+};
+
+/**
+ * Fetch complete student details by ID (profile, branch, seat, shift, subscriptions, payments, attendance, leaves, seat changes)
+ */
+export const getStudentById = async (req: Request, res: Response) => {
+  try {
+    const studentId = req.params.id;
+
+    // 1. Fetch student master profile
+    const studentRes = await query(
+      `SELECT s.id, s.student_id_card, s.name, s.mobile, s.email, s.address, s.aadhaar_number, s.emergency_contact,
+              s.status, s.admission_date, s.branch_id, s.assigned_seat_id, s.assigned_shift_id, s.created_at,
+              b.name as branch_name, b.address as branch_address,
+              se.seat_number, st.name as seat_type, st.has_locker,
+              sh.name as shift_name, sh.start_time as shift_start_time, sh.end_time as shift_end_time,
+              f.name as floor_name, r.name as room_name
+       FROM students s
+       JOIN branches b ON s.branch_id = b.id
+       LEFT JOIN seats se ON s.assigned_seat_id = se.id
+       LEFT JOIN seat_types st ON se.seat_type_id = st.id
+       LEFT JOIN rooms r ON se.room_id = r.id
+       LEFT JOIN floors f ON r.floor_id = f.id
+       LEFT JOIN shifts sh ON s.assigned_shift_id = sh.id
+       WHERE s.id = $1 AND b.tenant_id = $2`,
+      [studentId, req.tenantId]
+    );
+
+    if (studentRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Student profile not found.' });
+    }
+
+    const student = studentRes.rows[0];
+
+    // Branch Admin isolation
+    if (req.user?.branchId && student.branch_id !== req.user.branchId) {
+      return res.status(403).json({ success: false, message: 'Unauthorized: Access restricted to branch students.' });
+    }
+
+    // 2. Subscriptions history
+    let subscriptions: any[] = [];
+    try {
+      const subsRes = await query(
+        `SELECT ss.*, p.name as plan_name, p.price as plan_price, p.duration_months,
+                st.name as seat_type_name
+         FROM student_subscriptions ss
+         JOIN plans p ON ss.plan_id = p.id
+         LEFT JOIN seat_types st ON ss.seat_type_id = st.id
+         WHERE ss.student_id = $1
+         ORDER BY ss.created_at DESC`,
+        [studentId]
+      );
+      subscriptions = subsRes.rows;
+    } catch (e) {
+      console.warn('Subscriptions fetch note:', e);
+    }
+
+    // 3. Payments & Receipts
+    let payments: any[] = [];
+    try {
+      const paymentsRes = await query(
+        `SELECT p.*, pl.name as plan_name, r.receipt_number, r.receipt_pdf_url
+         FROM payments p
+         JOIN student_subscriptions ss ON p.subscription_id = ss.id
+         JOIN plans pl ON ss.plan_id = pl.id
+         LEFT JOIN receipts r ON p.id = r.payment_id
+         WHERE ss.student_id = $1
+         ORDER BY p.payment_date DESC`,
+        [studentId]
+      );
+      payments = paymentsRes.rows;
+    } catch (e) {
+      console.warn('Payments fetch note:', e);
+    }
+
+    // 4. Attendance Sessions & Aggregate Stats
+    let attendance: any[] = [];
+    let attendanceStats = { total_sessions: 0, days_attended: 0, total_hours_spent: 0 };
+    try {
+      const attendanceRes = await query(
+        `SELECT a.*, se.seat_number
+         FROM attendance_sessions a
+         LEFT JOIN seats se ON a.seat_id = se.id
+         WHERE a.student_id = $1
+         ORDER BY a.check_in_time DESC
+         LIMIT 30`,
+        [studentId]
+      );
+      attendance = attendanceRes.rows;
+
+      const attendanceStatsRes = await query(
+        `SELECT 
+           COUNT(*) as total_sessions,
+           COUNT(DISTINCT DATE(check_in_time)) as days_attended,
+           ROUND(COALESCE(SUM(EXTRACT(EPOCH FROM (COALESCE(check_out_time, check_in_time) - check_in_time))/3600), 0)::numeric, 1) as total_hours_spent
+         FROM attendance_sessions
+         WHERE student_id = $1 AND is_valid_session = true`,
+        [studentId]
+      );
+      if (attendanceStatsRes.rows[0]) {
+        attendanceStats = attendanceStatsRes.rows[0];
+      }
+    } catch (e) {
+      console.warn('Attendance sessions fetch note:', e);
+    }
+
+    // 5. Leave Requests
+    let leaves: any[] = [];
+    try {
+      const leavesRes = await query(
+        `SELECT * FROM student_leaves 
+         WHERE student_id = $1 
+         ORDER BY created_at DESC 
+         LIMIT 15`,
+        [studentId]
+      );
+      leaves = leavesRes.rows;
+    } catch (e) {
+      console.warn('Student leaves fetch note:', e);
+    }
+
+    // 6. Seat Change Requests
+    let seatChanges: any[] = [];
+    try {
+      const seatChangesRes = await query(
+        `SELECT scr.*, 
+                cs.seat_number as current_seat_number,
+                rs.seat_number as requested_seat_number
+         FROM seat_change_requests scr
+         JOIN seats cs ON scr.current_seat_id = cs.id
+         LEFT JOIN seats rs ON scr.requested_seat_id = rs.id
+         WHERE scr.student_id = $1
+         ORDER BY scr.created_at DESC 
+         LIMIT 15`,
+        [studentId]
+      );
+      seatChanges = seatChangesRes.rows;
+    } catch (e) {
+      console.warn('Seat changes fetch note:', e);
+    }
+
+    // Financial calculations
+    const totalPaid = payments.reduce((sum: number, p: any) => sum + (parseFloat(p.amount) || 0), 0);
+    const totalDue = subscriptions.reduce((sum: number, s: any) => sum + (parseFloat(s.due_amount) || 0), 0);
+
+    res.status(200).json({
+      success: true,
+      student,
+      subscriptions,
+      payments,
+      attendance,
+      attendanceStats,
+      leaves,
+      seatChanges,
+      financialSummary: {
+        totalPaid,
+        totalDue,
+      },
+    });
+  } catch (err: any) {
+    console.error('Error fetching student details:', err);
+    res.status(500).json({ success: false, message: 'Failed to retrieve student details.' });
+  }
+};
+
+const changeStudentPasswordSchema = z.object({
+  password: z.string().min(6, 'Password must be at least 6 characters'),
+});
+
+export const changeStudentPassword = async (req: Request, res: Response) => {
+  try {
+    const studentId = req.params.id;
+    const { password } = changeStudentPasswordSchema.parse(req.body);
+
+    const studentResult = await query(
+      `SELECT s.id, s.name, s.branch_id, b.tenant_id 
+       FROM students s
+       JOIN branches b ON s.branch_id = b.id
+       WHERE s.id = $1`,
+      [studentId]
+    );
+
+    if (studentResult.rows.length === 0 || studentResult.rows[0].tenant_id !== req.tenantId) {
+      return res.status(404).json({ success: false, message: 'Student not found.' });
+    }
+
+    const student = studentResult.rows[0];
+
+    // Branch isolation check for branch admins
+    if (req.user?.branchId && student.branch_id !== req.user.branchId) {
+      return res.status(403).json({ success: false, message: 'Unauthorized: Access restricted to branch students.' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    // Update password and invalidate active refresh tokens to terminate any compromised sessions
+    await query(
+      `UPDATE students 
+       SET password_hash = $1, refresh_token = NULL, updated_at = CURRENT_TIMESTAMP 
+       WHERE id = $2`,
+      [passwordHash, studentId]
+    );
+
+    invalidateStudentCache(req.tenantId);
+
+    res.status(200).json({
+      success: true,
+      message: `Password for ${student.name} updated successfully.`,
+    });
+  } catch (err: any) {
+    if (err instanceof z.ZodError) {
+      return res.status(400).json({
+        success: false,
+        message: err.errors[0]?.message || 'Invalid password provided.',
+        errors: err.errors,
+      });
+    }
+    console.error('Error changing student password:', err);
+    res.status(500).json({ success: false, message: 'Failed to update student password.' });
   }
 };

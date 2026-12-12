@@ -1,10 +1,88 @@
 import { Request, Response } from 'express';
-import { query, pool } from '../config/database';
+import { query, pool, acquireManagedClient } from '../config/database';
 import { z } from 'zod';
 import { sendPaymentReceiptEmail } from '../services/notify.service';
 import bcrypt from 'bcryptjs';
 import { emitToUser } from '../services/socket.service';
 import { createNotification } from '../services/notification.service';
+
+const STUDENT_PAYMENT_RECEIPTS_CTE = `
+  WITH student_payment_records AS (
+    SELECT
+      COALESCE(r.id, p.id) AS id,
+      p.id AS payment_id,
+      r.id AS receipt_id,
+      COALESCE(r.receipt_number, p.transaction_id) AS receipt_number,
+      p.transaction_id,
+      p.subscription_id,
+      COALESCE(p.payment_date, r.payment_date) AS payment_date,
+      p.amount,
+      p.amount AS transaction_amount,
+      COALESCE(p.payment_mode, r.payment_method) AS payment_mode,
+      COALESCE(r.payment_method, p.payment_mode) AS payment_method,
+      p.payment_status,
+      p.remarks,
+      p.collected_by,
+      r.receipt_pdf_url,
+      s.name AS student_name,
+      s.student_id_card,
+      b.id AS branch_id,
+      b.name AS branch_name,
+      b.address AS branch_address,
+      b.contact_number AS branch_contact,
+      t.contact_email AS support_email,
+      pl.name AS plan_name,
+      pl.duration_months,
+      pl.price AS plan_price,
+      ss.start_date,
+      ss.end_date,
+      COALESCE(ss.discount_amount, 0) AS discount_amount,
+      COALESCE(ss.due_amount, 0) AS due_amount,
+      COALESCE(ss.fine_amount, 0) AS fine_amount,
+      ss.seat_type_id AS addon_seat_type_id,
+      st.name AS seat_type_name,
+      st.base_price AS seat_type_price,
+      st.has_locker AS seat_type_has_locker,
+      st.is_premium AS seat_type_is_premium,
+      se.seat_number AS assigned_seat_number,
+      COALESCE(st.name, ast.name) AS resolved_seat_type_name,
+      COUNT(*) OVER (PARTITION BY p.subscription_id) AS subscription_payment_count,
+      COALESCE(
+        SUM(CASE WHEN p.payment_status NOT IN ('failed', 'refunded') THEN p.amount ELSE 0 END)
+          OVER (PARTITION BY p.subscription_id),
+        0
+      ) AS subscription_total_paid,
+      COALESCE(
+        SUM(CASE WHEN p.payment_status NOT IN ('failed', 'refunded') THEN p.amount ELSE 0 END)
+          OVER (PARTITION BY p.subscription_id ORDER BY p.payment_date ASC, p.id ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+        0
+      ) AS cumulative_paid_at_txn,
+      CASE
+        WHEN p.collected_by IS NULL THEN 'self'
+        ELSE (
+          SELECT
+            CASE
+              WHEN ro.name IN ('Super Admin', 'Branch Admin') THEN 'branch admin'
+              ELSE 'employee'
+            END
+          FROM users u
+          JOIN roles ro ON u.role_id = ro.id
+          WHERE u.id = p.collected_by
+        )
+      END AS payment_source
+    FROM payments p
+    JOIN student_subscriptions ss ON p.subscription_id = ss.id
+    JOIN students s ON ss.student_id = s.id
+    JOIN branches b ON s.branch_id = b.id
+    LEFT JOIN tenants t ON b.tenant_id = t.id
+    JOIN plans pl ON ss.plan_id = pl.id
+    LEFT JOIN seat_types st ON ss.seat_type_id = st.id
+    LEFT JOIN seats se ON s.assigned_seat_id = se.id
+    LEFT JOIN seat_types ast ON se.seat_type_id = ast.id
+    LEFT JOIN receipts r ON r.payment_id = p.id
+    WHERE ss.student_id = $1
+  )
+`;
 
 /**
  * Fetch Student Dashboard Data
@@ -17,9 +95,9 @@ export const getStudentDashboard = async (req: Request, res: Response) => {
     }
 
     const studentRes = await query(
-      `SELECT s.id, s.student_id_card, s.name, s.mobile, s.email, s.address, s.status, s.admission_date, s.branch_id,
-              b.name as branch_name,
-              se.seat_number, st.name as seat_type, st.has_locker,
+      `SELECT s.id, s.student_id_card, s.name, s.mobile, s.email, s.address, s.emergency_contact, s.status, s.admission_date, s.branch_id,
+              b.name as branch_name, b.address as branch_address, b.contact_number as branch_contact,
+              se.seat_number, se.status as seat_status, st.id as seat_type_id, st.name as seat_type, COALESCE(st.base_price, 0) as seat_type_price, st.has_locker,
               sh.name as shift_name, sh.start_time, sh.end_time,
               f.name as floor_name, r.name as room_name
        FROM students s
@@ -39,27 +117,36 @@ export const getStudentDashboard = async (req: Request, res: Response) => {
 
     const student = studentRes.rows[0];
 
-    // 2. Fetch Subscription status
+    // 2. Fetch Subscription status and complete history
     const subsRes = await query(
-      `SELECT ss.*, p.name as plan_name
+      `SELECT ss.*, p.name as plan_name, p.duration_months, p.price as plan_price, st.name as seat_type_name
        FROM student_subscriptions ss
        JOIN plans p ON ss.plan_id = p.id
+       LEFT JOIN seat_types st ON ss.seat_type_id = st.id
        WHERE ss.student_id = $1
-       ORDER BY ss.end_date DESC LIMIT 1`,
+       ORDER BY ss.created_at DESC`,
       [studentId]
     );
-    const activeSubscription = subsRes.rows[0] || null;
+    const rawActiveSub = subsRes.rows.find(s => s.status === 'active') || subsRes.rows[0] || null;
+    const subscriptions = subsRes.rows;
 
-    // 3. Fetch Payments history
+    // 3. Fetch Payments history with full receipt & breakdown details
     const paymentsRes = await query(
-      `SELECT p.*, pl.name as plan_name
-       FROM payments p
-       JOIN student_subscriptions ss ON p.subscription_id = ss.id
-       JOIN plans pl ON ss.plan_id = pl.id
-       WHERE ss.student_id = $1
-       ORDER BY p.payment_date DESC`,
+      `${STUDENT_PAYMENT_RECEIPTS_CTE}
+       SELECT *
+       FROM student_payment_records
+       ORDER BY payment_date DESC`,
       [studentId]
     );
+
+    const activeSubscription = rawActiveSub
+      ? {
+          ...rawActiveSub,
+          latest_payment_status:
+            paymentsRes.rows.find((p: any) => p.subscription_id === rawActiveSub.id)?.payment_status ||
+            (Number(rawActiveSub.due_amount || 0) > 0 ? 'pending' : 'completed'),
+        }
+      : null;
 
     // 4. Fetch Attendance history
     const attendanceRes = await query(
@@ -78,11 +165,13 @@ export const getStudentDashboard = async (req: Request, res: Response) => {
       [studentId]
     );
 
-    // 6. Fetch Notifications
+    // 6. Fetch Notifications (non-archived, unexpired, pinned first)
     const notificationsRes = await query(
       `SELECT * FROM notifications 
-       WHERE student_id = $1 
-       ORDER BY created_at DESC LIMIT 10`,
+       WHERE student_id = $1
+         AND COALESCE(is_archived, false) = false
+         AND (expires_at IS NULL OR expires_at > NOW())
+       ORDER BY COALESCE(is_pinned, false) DESC, created_at DESC LIMIT 10`,
       [studentId]
     );
 
@@ -90,6 +179,7 @@ export const getStudentDashboard = async (req: Request, res: Response) => {
       success: true,
       student,
       activeSubscription,
+      subscriptions,
       payments: paymentsRes.rows,
       attendance: attendanceRes.rows,
       complaints: complaintsRes.rows,
@@ -101,6 +191,344 @@ export const getStudentDashboard = async (req: Request, res: Response) => {
   }
 };
 
+// Shared calendar-safe helpers for membership validity computation
+const toLocalCalendarDate = (input?: Date | string | null): Date => {
+  if (!input) {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+  if (typeof input === 'string') {
+    const m = input.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) {
+      return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    }
+  }
+  const d = new Date(input);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+};
+
+const formatLocalYmd = (d: Date): string => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const addMonthsClamped = (base: Date, months: number): Date => {
+  const targetMonthIndex = base.getMonth() + months;
+  const targetYear = base.getFullYear() + Math.floor(targetMonthIndex / 12);
+  const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(targetYear, normalizedMonth + 1, 0).getDate();
+  const clampedDay = Math.min(base.getDate(), lastDayOfTargetMonth);
+  return new Date(targetYear, normalizedMonth, clampedDay);
+};
+
+class RenewalBusinessError extends Error {
+  statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+type DbQueryFn = (text: string, params?: any[]) => Promise<{ rows: any[] }>;
+
+interface RenewalQuoteParams {
+  queryFn: DbQueryFn;
+  studentId: string;
+  tenantId?: string | null;
+  planId?: string | null;
+  seatTypeId?: string | null;
+}
+
+/**
+ * Single authoritative renewal quote calculator shared by GET /renewal-preview and POST /renew.
+ */
+const computeRenewalQuote = async ({
+  queryFn,
+  studentId,
+  tenantId,
+  planId,
+  seatTypeId,
+}: RenewalQuoteParams) => {
+  const studentRes = await queryFn(
+    `SELECT s.id, s.name, s.email, s.student_id_card, s.assigned_seat_id, s.branch_id,
+            b.name AS branch_name, b.tenant_id,
+            se.seat_number, se.seat_type_id AS assigned_seat_type_id,
+            st.name AS assigned_seat_type_name, COALESCE(st.base_price, 0) AS assigned_seat_type_price
+     FROM students s
+     JOIN branches b ON s.branch_id = b.id
+     LEFT JOIN seats se ON s.assigned_seat_id = se.id
+     LEFT JOIN seat_types st ON se.seat_type_id = st.id
+     WHERE s.id = $1`,
+    [studentId]
+  );
+
+  if (studentRes.rows.length === 0) {
+    throw new RenewalBusinessError(404, 'Student profile not found.');
+  }
+
+  const student = studentRes.rows[0];
+  if (tenantId && student.tenant_id !== tenantId) {
+    throw new RenewalBusinessError(403, 'Unauthorized tenant access.');
+  }
+  const effectiveTenantId = student.tenant_id;
+
+  // Fetch plans scoped to tenant
+  const plansRes = await queryFn(
+    `SELECT id, name, duration_months, price
+     FROM plans
+     WHERE tenant_id = $1
+     ORDER BY duration_months ASC, price ASC`,
+    [effectiveTenantId]
+  );
+  const plans = plansRes.rows;
+
+  // Fetch latest / active subscription
+  const subsRes = await queryFn(
+    `SELECT ss.id, ss.plan_id, ss.seat_type_id, ss.start_date, ss.end_date, ss.due_amount, ss.status,
+            p.name AS plan_name
+     FROM student_subscriptions ss
+     JOIN plans p ON ss.plan_id = p.id
+     WHERE ss.student_id = $1
+     ORDER BY CASE WHEN ss.status = 'active' THEN 0 ELSE 1 END, ss.end_date DESC, ss.created_at DESC`,
+    [studentId]
+  );
+  const currentSubscription = subsRes.rows.find((s) => s.status === 'active') || subsRes.rows[0] || null;
+
+  // Resolve plan (requested planId, or match current subscription plan, or first catalog plan)
+  let selectedPlan = null;
+  if (planId) {
+    selectedPlan = plans.find((p) => p.id === planId) || null;
+    if (!selectedPlan) {
+      throw new RenewalBusinessError(404, 'Selected pricing plan was not found for your library.');
+    }
+  } else if (currentSubscription) {
+    selectedPlan =
+      plans.find((p) => p.id === currentSubscription.plan_id || p.name === currentSubscription.plan_name) ||
+      plans[0] ||
+      null;
+  } else {
+    selectedPlan = plans[0] || null;
+  }
+
+  if (!selectedPlan) {
+    throw new RenewalBusinessError(404, 'No membership plans are currently configured.');
+  }
+
+  // Fetch seat types alongside real branch-specific availability
+  const seatTypesRes = await queryFn(
+    `SELECT
+       st.id,
+       st.name,
+       st.base_price,
+       st.has_locker,
+       st.is_premium,
+       COALESCE(bs.available_seats_count, 0)::int AS available_seats_count,
+       COALESCE(bs.total_branch_seats_count, 0)::int AS total_branch_seats_count
+     FROM seat_types st
+     LEFT JOIN (
+       SELECT
+         se.seat_type_id,
+         COUNT(CASE WHEN se.status = 'available' THEN 1 END)::int AS available_seats_count,
+         COUNT(*)::int AS total_branch_seats_count
+       FROM seats se
+       JOIN rooms rm ON se.room_id = rm.id
+       JOIN floors f ON rm.floor_id = f.id
+       WHERE f.branch_id = $2
+       GROUP BY se.seat_type_id
+     ) bs ON bs.seat_type_id = st.id
+     WHERE st.tenant_id = $1
+     ORDER BY st.base_price ASC, st.name ASC`,
+    [effectiveTenantId, student.branch_id]
+  );
+
+  const currentSeatTypeId: string | null =
+    student.assigned_seat_type_id || currentSubscription?.seat_type_id || null;
+
+  const availableSeatTypes = seatTypesRes.rows
+    .filter((st) => st.available_seats_count > 0 || st.id === currentSeatTypeId)
+    .map((st) => ({
+      id: st.id,
+      name: st.name,
+      base_price: Number(st.base_price || 0),
+      has_locker: Boolean(st.has_locker),
+      is_premium: Boolean(st.is_premium),
+      availableSeatsCount: Number(st.available_seats_count || 0),
+      totalBranchSeatsCount: Number(st.total_branch_seats_count || 0),
+      isCurrent: st.id === currentSeatTypeId,
+    }));
+
+  // Resolve requested vs current seat type with branch availability validation
+  const requestedSeatTypeId = seatTypeId && String(seatTypeId).trim() !== '' ? String(seatTypeId).trim() : null;
+  let resolvedSeatTypeId: string | null = null;
+  let resolvedSeatTypeName = 'General Admission';
+  let seatMonthlyRate = 0;
+
+  if (requestedSeatTypeId) {
+    const matchedAll = seatTypesRes.rows.find((st) => st.id === requestedSeatTypeId);
+    if (!matchedAll) {
+      throw new RenewalBusinessError(404, 'Selected seat type was not found for your library.');
+    }
+    const isPermitted = matchedAll.id === currentSeatTypeId || Number(matchedAll.available_seats_count || 0) > 0;
+    if (!isPermitted) {
+      throw new RenewalBusinessError(
+        400,
+        `Seat type "${matchedAll.name}" currently has no available seats at ${student.branch_name}.`
+      );
+    }
+    resolvedSeatTypeId = matchedAll.id;
+    resolvedSeatTypeName = matchedAll.name;
+    seatMonthlyRate = Number(matchedAll.base_price || 0);
+  } else if (currentSeatTypeId) {
+    const matchedCurrent = seatTypesRes.rows.find((st) => st.id === currentSeatTypeId);
+    resolvedSeatTypeId = currentSeatTypeId;
+    resolvedSeatTypeName = matchedCurrent?.name || student.assigned_seat_type_name || 'Current Seat';
+    seatMonthlyRate = Number(matchedCurrent?.base_price ?? student.assigned_seat_type_price ?? 0);
+  }
+
+  // Sum all outstanding dues across existing student subscriptions
+  const duesRes = await queryFn(
+    `SELECT COALESCE(SUM(due_amount), 0) AS total_dues
+     FROM student_subscriptions
+     WHERE student_id = $1 AND due_amount > 0`,
+    [studentId]
+  );
+  const outstandingDues = Number(duesRes.rows[0]?.total_dues || 0);
+
+  const durationMonths = Math.max(1, Number(selectedPlan.duration_months || 1));
+  const planFee = Number(selectedPlan.price || 0);
+  const seatCharges = seatMonthlyRate * durationMonths;
+  const discountAmount = 0;
+  const taxAmount = 0;
+  const totalPayable = Math.max(0, planFee + seatCharges + outstandingDues - discountAmount + taxAmount);
+
+  // Membership validity calculation (preserve remaining active days cleanly)
+  const today = toLocalCalendarDate();
+  let startDate = today;
+  const activeSubs = subsRes.rows.filter((s) => s.status === 'active');
+  if (activeSubs.length > 0) {
+    // subsRes is already ordered by end_date DESC
+    const latestEnd = toLocalCalendarDate(activeSubs[0].end_date);
+    if (latestEnd >= today) {
+      startDate = new Date(latestEnd.getFullYear(), latestEnd.getMonth(), latestEnd.getDate() + 1);
+    }
+  }
+  const endDate = addMonthsClamped(startDate, durationMonths);
+
+  const currentEndDate = currentSubscription?.end_date ? toLocalCalendarDate(currentSubscription.end_date) : null;
+  const isCurrentlyActive = Boolean(
+    currentSubscription?.status === 'active' && currentEndDate && currentEndDate >= today
+  );
+
+  return {
+    student,
+    selectedPlan,
+    plans: plans.map((p) => ({
+      ...p,
+      duration_months: Number(p.duration_months || 1),
+      price: Number(p.price || 0),
+    })),
+    seatTypes: availableSeatTypes,
+    currentAssignment: {
+      seatId: student.assigned_seat_id || null,
+      seatNumber: student.seat_number || null,
+      seatTypeId: currentSeatTypeId,
+      seatTypeName: student.assigned_seat_type_name || (availableSeatTypes.find((s) => s.isCurrent)?.name ?? null),
+      seatTypePrice: Number(student.assigned_seat_type_price || 0),
+      branchId: student.branch_id,
+      branchName: student.branch_name,
+    },
+    currentSubscription: currentSubscription
+      ? {
+          id: currentSubscription.id,
+          planId: currentSubscription.plan_id,
+          planName: currentSubscription.plan_name,
+          seatTypeId: currentSubscription.seat_type_id || null,
+          startDate: formatLocalYmd(toLocalCalendarDate(currentSubscription.start_date)),
+          endDate: formatLocalYmd(toLocalCalendarDate(currentSubscription.end_date)),
+          isActive: isCurrentlyActive,
+        }
+      : null,
+    pricingBreakdown: {
+      planId: selectedPlan.id,
+      planName: selectedPlan.name,
+      durationMonths,
+      membershipFee: planFee,
+      seatTypeId: resolvedSeatTypeId,
+      seatTypeName: resolvedSeatTypeName,
+      seatMonthlyRate,
+      seatCharges,
+      outstandingDues,
+      discountAmount,
+      taxAmount,
+      totalPayable,
+      isRetainingSeat: Boolean(
+        student.assigned_seat_id &&
+          (!requestedSeatTypeId || requestedSeatTypeId === student.assigned_seat_type_id)
+      ),
+    },
+    validity: {
+      startDate: formatLocalYmd(startDate),
+      endDate: formatLocalYmd(endDate),
+      durationMonths,
+      startDateObj: startDate,
+      endDateObj: endDate,
+    },
+    paymentMethods: [
+      { id: 'upi', label: 'UPI', description: 'GPay, PhonePe, Paytm' },
+      { id: 'card', label: 'Card', description: 'Debit / Credit Card' },
+      { id: 'net_banking', label: 'NetBanking', description: 'All major banks' },
+    ],
+  };
+};
+
+/**
+ * Fetch Authoritative Renewal Options, Availability & Price Breakdown
+ * GET /api/v1/student-portal/renewal-preview?planId=...&seatTypeId=...
+ */
+export const getRenewalPreview = async (req: Request, res: Response) => {
+  try {
+    const studentId = req.user?.id;
+    if (!studentId) {
+      return res.status(401).json({ success: false, message: 'Unauthorized.' });
+    }
+
+    const planId = typeof req.query.planId === 'string' && req.query.planId.trim() ? req.query.planId.trim() : null;
+    const seatTypeId =
+      typeof req.query.seatTypeId === 'string' && req.query.seatTypeId.trim() ? req.query.seatTypeId.trim() : null;
+
+    const quote = await computeRenewalQuote({
+      queryFn: query,
+      studentId,
+      tenantId: req.tenantId || null,
+      planId,
+      seatTypeId,
+    });
+
+    res.status(200).json({
+      success: true,
+      plans: quote.plans,
+      seatTypes: quote.seatTypes,
+      currentAssignment: quote.currentAssignment,
+      currentSubscription: quote.currentSubscription,
+      pricingBreakdown: quote.pricingBreakdown,
+      validity: {
+        startDate: quote.validity.startDate,
+        endDate: quote.validity.endDate,
+        durationMonths: quote.validity.durationMonths,
+      },
+      paymentMethods: quote.paymentMethods,
+    });
+  } catch (err: any) {
+    if (err instanceof RenewalBusinessError) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    console.error('Renewal preview failed:', err);
+    res.status(500).json({ success: false, message: 'Failed to load renewal pricing preview.' });
+  }
+};
+
 /**
  * Process Online Plan Renewal
  */
@@ -108,104 +536,129 @@ const renewSchema = z.object({
   planId: z.string().uuid('Invalid Plan ID'),
   seatTypeId: z.string().uuid('Invalid Seat Type ID').optional().nullable(),
   paymentMode: z.enum(['upi', 'card', 'net_banking']),
+  idempotencyKey: z.string().min(6).max(80).optional(),
+  expectedTotal: z.number().nonnegative().optional(),
 });
 
 export const renewPlanOnline = async (req: Request, res: Response) => {
-  const client = pool;
+  let managedHandle: Awaited<ReturnType<typeof acquireManagedClient>> | null = null;
+  let txFailed = false;
   try {
     const studentId = req.user?.id;
     if (!studentId) {
       return res.status(401).json({ success: false, message: 'Unauthorized.' });
     }
 
-    const { planId, seatTypeId, paymentMode } = renewSchema.parse(req.body);
+    const { planId, seatTypeId, paymentMode, idempotencyKey, expectedTotal } = renewSchema.parse(req.body);
 
-    const dbClient = await client.connect();
+    managedHandle = await acquireManagedClient('renewPlanOnline');
+    const dbClient = managedHandle.client;
+
     try {
       await dbClient.query('BEGIN');
 
-      // Fetch Student details
-      const studentRes = await dbClient.query(
-        `SELECT id, name, email, student_id_card, assigned_seat_id, branch_id 
-         FROM students WHERE id = $1`,
-        [studentId]
-      );
-      const student = studentRes.rows[0];
+      // Serialize concurrent renewal submissions per student row to block duplicate charges
+      await dbClient.query(`SELECT id FROM students WHERE id = $1 FOR UPDATE`, [studentId]);
 
-      // Fetch pricing plan
-      const planRes = await dbClient.query(
-        `SELECT id, name, duration_months, price FROM plans WHERE id = $1`,
-        [planId]
-      );
-      if (planRes.rows.length === 0) {
-        throw new Error('Pricing plan not found.');
-      }
-      const plan = planRes.rows[0];
-
-      // Resolve seat type
-      let selectedSeatTypeId = seatTypeId || null;
-      let seatTypePrice = 0;
-
-      if (selectedSeatTypeId) {
-        const stRes = await dbClient.query(
-          `SELECT id, base_price FROM seat_types WHERE id = $1`,
-          [selectedSeatTypeId]
+      if (idempotencyKey) {
+        const refMarker = `[ref:${idempotencyKey}]`;
+        const dupRes = await dbClient.query(
+          `SELECT p.*, r.receipt_number,
+                  ss.id AS sub_id, ss.student_id AS sub_student_id, ss.plan_id AS sub_plan_id,
+                  ss.seat_type_id AS sub_seat_type_id, ss.start_date AS sub_start_date,
+                  ss.end_date AS sub_end_date, ss.due_amount AS sub_due_amount, ss.status AS sub_status
+           FROM payments p
+           JOIN student_subscriptions ss ON p.subscription_id = ss.id
+           LEFT JOIN receipts r ON r.payment_id = p.id
+           WHERE ss.student_id = $1 AND p.remarks LIKE $2 AND p.payment_status = 'completed'
+           ORDER BY p.payment_date DESC LIMIT 1`,
+          [studentId, `%${refMarker}%`]
         );
-        if (stRes.rows.length > 0) {
-          seatTypePrice = Number(stRes.rows[0].base_price);
+
+        if (dupRes.rows.length > 0) {
+          const existing = dupRes.rows[0];
+          await dbClient.query('COMMIT');
+          return res.status(200).json({
+            success: true,
+            duplicatePrevented: true,
+            message: 'Renewal payment already confirmed.',
+            subscription: {
+              id: existing.sub_id,
+              student_id: existing.sub_student_id,
+              plan_id: existing.sub_plan_id,
+              seat_type_id: existing.sub_seat_type_id,
+              start_date: existing.sub_start_date,
+              end_date: existing.sub_end_date,
+              due_amount: existing.sub_due_amount,
+              status: existing.sub_status,
+            },
+            payment: existing,
+            receiptNumber: existing.receipt_number,
+            totalPaid: Number(existing.amount || 0),
+            isSimulated: process.env.NODE_ENV !== 'production',
+          });
         }
-      } else if (student.assigned_seat_id) {
-        const studentSeatTypeResult = await dbClient.query(
-          `SELECT st.id, st.base_price FROM seats se
-           JOIN seat_types st ON se.seat_type_id = st.id
-           WHERE se.id = $1`,
-          [student.assigned_seat_id]
+      }
+
+      const quote = await computeRenewalQuote({
+        queryFn: (text, params) => dbClient.query(text, params),
+        studentId,
+        tenantId: req.tenantId || null,
+        planId,
+        seatTypeId: seatTypeId ?? null,
+      });
+
+      const {
+        student,
+        selectedPlan: plan,
+        pricingBreakdown,
+        validity: { startDateObj: startDate, endDateObj: endDate, startDate: startDateYmd, endDate: endDateYmd },
+      } = quote;
+
+      const {
+        membershipFee: planFee,
+        seatTypeId: selectedSeatTypeId,
+        seatTypeName,
+        seatCharges,
+        outstandingDues,
+        totalPayable: totalPrice,
+      } = pricingBreakdown;
+
+      // Authoritative total guard when client sends expected total
+      if (expectedTotal !== undefined && Math.abs(expectedTotal - totalPrice) > 0.01) {
+        throw new RenewalBusinessError(
+          409,
+          `Payable amount changed to ₹${totalPrice.toLocaleString()}. Please review the updated payment summary before confirming.`
         );
-        if (studentSeatTypeResult.rows.length > 0) {
-          seatTypePrice = Number(studentSeatTypeResult.rows[0].base_price);
-          selectedSeatTypeId = studentSeatTypeResult.rows[0].id;
-        }
       }
-
-      // Calculate total amount (Plan price + Seat type price per duration month)
-      const totalPrice = Number(plan.price) + (seatTypePrice * plan.duration_months);
-
-      // Calculate dates (append if they have an active plan)
-      const activeSubCheck = await dbClient.query(
-        `SELECT end_date FROM student_subscriptions 
-         WHERE student_id = $1 AND status = 'active' 
-         ORDER BY end_date DESC LIMIT 1`,
-        [studentId]
-      );
-
-      let startDate = new Date();
-      if (activeSubCheck.rows.length > 0) {
-        const latestEnd = new Date(activeSubCheck.rows[0].end_date);
-        if (latestEnd > startDate) {
-          startDate = new Date(latestEnd);
-          startDate.setDate(startDate.getDate() + 1);
-        }
-      }
-
-      const endDate = new Date(startDate);
-      endDate.setMonth(endDate.getMonth() + plan.duration_months);
 
       // Create subscription
       const subRes = await dbClient.query(
         `INSERT INTO student_subscriptions (student_id, plan_id, seat_type_id, start_date, end_date, due_amount, status)
          VALUES ($1, $2, $3, $4, $5, 0.00, 'active')
          RETURNING *`,
-        [studentId, plan.id, selectedSeatTypeId, startDate, endDate]
+        [studentId, plan.id, selectedSeatTypeId, startDateYmd, endDateYmd]
       );
       const subscription = subRes.rows[0];
 
+      // Clear outstanding dues on existing subscriptions
+      if (outstandingDues > 0) {
+        await dbClient.query(
+          `UPDATE student_subscriptions SET due_amount = 0.00 WHERE student_id = $1 AND due_amount > 0`,
+          [studentId]
+        );
+      }
+
       // Create Payment log (completed online)
       const transactionId = `TXN-ONL-${Date.now().toString().slice(-8)}`;
+      const baseRemark = `Online renewal (Plan: ₹${planFee} + Seat(${seatTypeName}): ₹${seatCharges}${outstandingDues > 0 ? ` + Dues: ₹${outstandingDues}` : ''})`;
+      const remarks = idempotencyKey ? `${baseRemark} [ref:${idempotencyKey}]` : baseRemark;
+
       const paymentRes = await dbClient.query(
         `INSERT INTO payments (subscription_id, transaction_id, amount, payment_mode, payment_status, remarks)
-         VALUES ($1, $2, $3, $4, 'completed', 'Online student portal checkout')
+         VALUES ($1, $2, $3, $4, 'completed', $5)
          RETURNING *`,
-        [subscription.id, transactionId, totalPrice, paymentMode]
+        [subscription.id, transactionId, totalPrice, paymentMode, remarks]
       );
 
       const payment = paymentRes.rows[0];
@@ -218,7 +671,7 @@ export const renewPlanOnline = async (req: Request, res: Response) => {
         [receiptNumber, payment.id, studentId, totalPrice, paymentMode, `/receipts/${receiptNumber}.pdf`]
       );
 
-      // Enforce occupied seat status
+      // Preserve occupied seat status
       if (student.assigned_seat_id) {
         await dbClient.query("UPDATE seats SET status = 'occupied' WHERE id = $1", [student.assigned_seat_id]);
       }
@@ -236,7 +689,7 @@ export const renewPlanOnline = async (req: Request, res: Response) => {
         for (const admin of adminsRes.rows) {
           const adminId = admin.id;
           const notifyTitle = 'Student Membership Renewed';
-          const notifyBody = `Student '${student.name}' (${student.student_id_card}) has renewed subscription online. Total Paid: ₹${totalPrice}.`;
+          const notifyBody = `Student '${student.name}' (${student.student_id_card}) has renewed subscription online (${plan.name}). Total Paid: ₹${totalPrice}.`;
 
           await dbClient.query(
             `INSERT INTO notifications (user_id, title, body, type, category, channel, status)
@@ -273,7 +726,7 @@ export const renewPlanOnline = async (req: Request, res: Response) => {
           amountPaid: totalPrice,
           dueAmount: 0,
           paymentMode,
-          endDate: endDate.toISOString().split('T')[0]
+          endDate: endDateYmd
         }).catch((e) => console.error('Failed to send receipt for online renewal:', e));
       }
 
@@ -281,17 +734,34 @@ export const renewPlanOnline = async (req: Request, res: Response) => {
         success: true,
         message: 'Subscription renewed online successfully.',
         subscription,
-        payment: paymentRes.rows[0]
+        payment: paymentRes.rows[0],
+        receiptNumber,
+        planFee,
+        seatCharges,
+        seatTypeName,
+        membershipFee: planFee,
+        outstandingDues,
+        totalPaid: totalPrice,
+        validity: {
+          startDate: formatLocalYmd(startDate),
+          endDate: formatLocalYmd(endDate),
+          durationMonths: plan.duration_months,
+        },
+        isSimulated: process.env.NODE_ENV !== 'production'
       });
     } catch (txErr: any) {
-      await dbClient.query('ROLLBACK');
+      txFailed = true;
+      await dbClient.query('ROLLBACK').catch(() => {});
       throw txErr;
     } finally {
-      dbClient.release();
+      managedHandle?.releaseSafely(txFailed);
     }
   } catch (err: any) {
+    if (err instanceof RenewalBusinessError) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
     if (err instanceof z.ZodError) {
-      return res.status(400).json({ success: false, errors: err.errors });
+      return res.status(400).json({ success: false, errors: err.errors, message: 'Invalid renewal payload.' });
     }
     console.error('Online renewal failed:', err);
     res.status(500).json({ success: false, message: err.message || 'Renewal checkout processing failed.' });
@@ -596,6 +1066,8 @@ const profileUpdateSchema = z.object({
   mobile: z.string().regex(/^\+?[1-9]\d{1,14}$/, 'Invalid mobile number format').optional().nullable(),
   email: z.string().email('Invalid email address').optional().nullable(),
   photoUrl: z.string().url('Invalid photo URL').or(z.string().length(0)).optional().nullable(),
+  address: z.string().optional().nullable(),
+  emergencyContact: z.string().optional().nullable(),
   oldPassword: z.string().optional().nullable(),
   newPassword: z.string().min(6, 'New password must be at least 6 characters').optional().nullable(),
 });
@@ -640,6 +1112,18 @@ export const updateStudentPortalProfile = async (req: Request, res: Response) =>
     if (data.photoUrl !== undefined) {
       updates.push(`photo_url = $${valIdx}`);
       values.push(data.photoUrl || null);
+      valIdx++;
+    }
+
+    if (data.address !== undefined) {
+      updates.push(`address = $${valIdx}`);
+      values.push(data.address || null);
+      valIdx++;
+    }
+
+    if (data.emergencyContact !== undefined) {
+      updates.push(`emergency_contact = $${valIdx}`);
+      values.push(data.emergencyContact || null);
       valIdx++;
     }
 
@@ -1188,7 +1672,19 @@ export const getStudentWaitingList = async (req: Request, res: Response) => {
     const result = await query(
       `SELECT wl.*,
               st.name as seat_type_name,
-              f.name as floor_name
+              f.name as floor_name,
+              CASE 
+                WHEN wl.status = 'waiting' THEN (
+                  SELECT COUNT(*)::int FROM waiting_list wl2
+                  WHERE wl2.status = 'waiting'
+                    AND wl2.created_at <= wl.created_at
+                    AND (
+                      wl2.requested_seat_type_id = wl.requested_seat_type_id 
+                      OR (wl2.requested_seat_type_id IS NULL AND wl.requested_seat_type_id IS NULL)
+                    )
+                )
+                ELSE NULL
+              END as queue_position
        FROM waiting_list wl
        LEFT JOIN seat_types st ON wl.requested_seat_type_id = st.id
        LEFT JOIN floors f ON wl.requested_floor_id = f.id
@@ -1197,21 +1693,10 @@ export const getStudentWaitingList = async (req: Request, res: Response) => {
       [studentId]
     );
 
-    const list = result.rows;
-    for (const item of list) {
-      if (item.status === 'waiting') {
-        const queueRes = await query(
-          `SELECT COUNT(*) FROM waiting_list 
-           WHERE status = 'waiting' 
-           AND created_at <= $1 
-           AND (requested_seat_type_id = $2 OR (requested_seat_type_id IS NULL AND $2 IS NULL))`,
-          [item.created_at, item.requested_seat_type_id]
-        );
-        item.queue_position = parseInt(queueRes.rows[0].count, 10);
-      } else {
-        item.queue_position = null;
-      }
-    }
+    const list = result.rows.map(item => ({
+      ...item,
+      queue_position: item.queue_position !== null ? parseInt(item.queue_position, 10) : null
+    }));
 
     res.status(200).json({ success: true, waitingList: list });
   } catch (err) {
@@ -1394,24 +1879,10 @@ export const getStudentReceipts = async (req: Request, res: Response) => {
     }
 
     const receipts = await query(
-      `SELECT r.*, p.transaction_id, p.payment_mode, p.payment_status,
-              CASE 
-                WHEN p.collected_by IS NULL THEN 'self'
-                ELSE (
-                  SELECT 
-                    CASE 
-                      WHEN ro.name IN ('Super Admin', 'Branch Admin') THEN 'branch admin'
-                      ELSE 'employee'
-                    END
-                  FROM users u
-                  JOIN roles ro ON u.role_id = ro.id
-                  WHERE u.id = p.collected_by
-                )
-              END as payment_source
-       FROM receipts r
-       LEFT JOIN payments p ON r.payment_id = p.id
-       WHERE r.student_id = $1
-       ORDER BY r.payment_date DESC`,
+      `${STUDENT_PAYMENT_RECEIPTS_CTE}
+       SELECT *
+       FROM student_payment_records
+       ORDER BY payment_date DESC`,
       [studentId]
     );
     res.status(200).json({ success: true, receipts: receipts.rows });
@@ -1422,7 +1893,7 @@ export const getStudentReceipts = async (req: Request, res: Response) => {
 };
 
 /**
- * Fetch specific receipt by ID
+ * Fetch specific receipt by ID (matches either receipt ID or payment ID for the logged-in student)
  */
 export const getStudentReceiptById = async (req: Request, res: Response) => {
   try {
@@ -1431,26 +1902,17 @@ export const getStudentReceiptById = async (req: Request, res: Response) => {
     if (!studentId) {
       return res.status(401).json({ success: false, message: 'Unauthorized.' });
     }
+    if (!z.string().uuid().safeParse(id).success) {
+      return res.status(404).json({ success: false, message: 'Receipt not found.' });
+    }
 
     const receipt = await query(
-      `SELECT r.*, p.transaction_id, p.payment_mode, p.payment_status,
-              CASE 
-                WHEN p.collected_by IS NULL THEN 'self'
-                ELSE (
-                  SELECT 
-                    CASE 
-                      WHEN ro.name IN ('Super Admin', 'Branch Admin') THEN 'branch admin'
-                      ELSE 'employee'
-                    END
-                  FROM users u
-                  JOIN roles ro ON u.role_id = ro.id
-                  WHERE u.id = p.collected_by
-                )
-              END as payment_source
-       FROM receipts r
-       LEFT JOIN payments p ON r.payment_id = p.id
-       WHERE r.id = $1 AND r.student_id = $2`,
-      [id, studentId]
+      `${STUDENT_PAYMENT_RECEIPTS_CTE}
+       SELECT *
+       FROM student_payment_records
+       WHERE id = $2 OR payment_id = $2 OR receipt_id = $2
+       LIMIT 1`,
+      [studentId, id]
     );
     if (receipt.rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Receipt not found.' });
@@ -1463,7 +1925,7 @@ export const getStudentReceiptById = async (req: Request, res: Response) => {
 };
 
 /**
- * Download specific receipt
+ * Download specific receipt payload
  */
 export const downloadStudentReceipt = async (req: Request, res: Response) => {
   try {
@@ -1472,18 +1934,25 @@ export const downloadStudentReceipt = async (req: Request, res: Response) => {
     if (!studentId) {
       return res.status(401).json({ success: false, message: 'Unauthorized.' });
     }
+    if (!z.string().uuid().safeParse(id).success) {
+      return res.status(404).json({ success: false, message: 'Receipt not found.' });
+    }
 
     const receipt = await query(
-      `SELECT * FROM receipts WHERE id = $1 AND student_id = $2`,
-      [id, studentId]
+      `${STUDENT_PAYMENT_RECEIPTS_CTE}
+       SELECT *
+       FROM student_payment_records
+       WHERE id = $2 OR payment_id = $2 OR receipt_id = $2
+       LIMIT 1`,
+      [studentId, id]
     );
     if (receipt.rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Receipt not found.' });
     }
-    res.status(200).json({ 
-      success: true, 
-      downloadUrl: receipt.rows[0].receipt_pdf_url || `/receipts/${id}.pdf`,
-      receipt: receipt.rows[0]
+    res.status(200).json({
+      success: true,
+      downloadUrl: receipt.rows[0].receipt_pdf_url || `/receipts/${receipt.rows[0].receipt_number || id}.pdf`,
+      receipt: receipt.rows[0],
     });
   } catch (err) {
     console.error('downloadStudentReceipt failed:', err);
@@ -1532,21 +2001,25 @@ export const getAttendanceAnalytics = async (req: Request, res: Response) => {
 
     const statsRes = await query(
       `SELECT 
-         COUNT(DISTINCT DATE(check_in_time)) as present_days,
-         COUNT(CASE WHEN status = 'LATE_ENTRY' THEN 1 END) as late_days
+         COUNT(DISTINCT DATE(check_in_time)) as present_days
        FROM attendance_sessions
-       WHERE student_id = $1`,
+       WHERE student_id = $1
+         AND is_valid_session = true
+         AND status NOT IN ('ABSENT', 'INVALID_SESSION')`,
       [studentId]
     );
 
     const sessionsRes = await query(
       `SELECT check_in_time AS check_in, check_out_time AS check_out 
        FROM attendance_sessions
-       WHERE student_id = $1 AND check_out_time IS NOT NULL`,
+       WHERE student_id = $1
+         AND check_out_time IS NOT NULL
+         AND is_valid_session = true
+         AND status NOT IN ('ABSENT', 'INVALID_SESSION')`,
       [studentId]
     );
 
-    const stats = statsRes.rows[0] || { present_days: 0, late_days: 0 };
+    const stats = statsRes.rows[0] || { present_days: 0 };
     
     // Fetch total days since admission to estimate total and absent days
     const studentRes = await query(`SELECT admission_date FROM students WHERE id = $1`, [studentId]);
@@ -1596,36 +2069,143 @@ export const getMonthlyAttendance = async (req: Request, res: Response) => {
       return res.status(401).json({ success: false, message: 'Unauthorized.' });
     }
 
+    const formatLocalDay = (dInput: Date | string): string => {
+      const d = new Date(dInput);
+      if (isNaN(d.getTime())) return '';
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    };
+
     const checkins = await query(
-      `SELECT DATE(check_in_time) as date, check_in_time as check_in, check_out_time as check_out, status
+      `SELECT DATE(check_in_time) as date,
+              check_in_time as check_in,
+              check_out_time as check_out,
+              status,
+              CASE
+                WHEN check_out_time IS NOT NULL THEN COALESCE(NULLIF(duration_seconds, 0), GREATEST(0, EXTRACT(EPOCH FROM (check_out_time - check_in_time))::INTEGER))
+                ELSE GREATEST(0, EXTRACT(EPOCH FROM (NOW() - check_in_time))::INTEGER)
+              END as effective_seconds
        FROM attendance_sessions
-       WHERE student_id = $1 AND check_in_time >= NOW() - INTERVAL '30 days'
+       WHERE student_id = $1
+         AND is_valid_session = true
+         AND status NOT IN ('ABSENT', 'INVALID_SESSION')
+         AND check_in_time >= NOW() - INTERVAL '30 days'
        ORDER BY check_in_time ASC`,
       [studentId]
     );
 
-    const dailyDataMap: { [date: string]: { studyHours: number; status: string } } = {};
+    const dailyDataMap: Record<
+      string,
+      { studyHours: number; status: string; sessions: number }
+    > = {};
     checkins.rows.forEach((row: any) => {
-      const dateStr = new Date(row.date).toISOString().split('T')[0];
-      let hours = 0;
-      if (row.check_out) {
-        hours = (new Date(row.check_out).getTime() - new Date(row.check_in).getTime()) / (1000 * 60 * 60);
-        hours = Math.max(0, Math.round(hours * 10) / 10);
-      }
+      const dateStr = typeof row.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(row.date)
+        ? row.date.slice(0, 10)
+        : formatLocalDay(row.date || row.check_in);
+      if (!dateStr) return;
 
+      const hours = Math.max(0, Number(row.effective_seconds || 0) / 3600);
       if (!dailyDataMap[dateStr]) {
-        dailyDataMap[dateStr] = { studyHours: 0, status: row.status };
+        dailyDataMap[dateStr] = {
+          studyHours: 0,
+          status: 'PRESENT',
+          sessions: 0,
+        };
       }
       dailyDataMap[dateStr].studyHours += hours;
+      dailyDataMap[dateStr].sessions += 1;
     });
 
-    const dailyTrend = Object.keys(dailyDataMap).map(date => ({
-      date,
-      studyHours: Math.round(dailyDataMap[date].studyHours * 10) / 10,
-      status: dailyDataMap[date].status
-    }));
+    const dailyTrend = Object.keys(dailyDataMap)
+      .sort()
+      .map(date => ({
+        date,
+        label: new Date(`${date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+        studyHours: Math.round(dailyDataMap[date].studyHours * 10) / 10,
+        checkIns: dailyDataMap[date].sessions,
+        attendancePct: 100,
+        status: dailyDataMap[date].status,
+        sessions: dailyDataMap[date].sessions,
+      }));
 
-    res.status(200).json({ success: true, monthlyTrend: dailyTrend });
+    // Weekly trend (last 8 weeks)
+    const weeklyRes = await query(
+      `SELECT DATE_TRUNC('week', check_in_time)::date as week_start,
+              COUNT(DISTINCT DATE(check_in_time))::int as attended_days,
+              COUNT(*)::int as check_ins,
+              COALESCE(SUM(
+                CASE
+                  WHEN check_out_time IS NOT NULL THEN COALESCE(NULLIF(duration_seconds, 0), GREATEST(0, EXTRACT(EPOCH FROM (check_out_time - check_in_time))::INTEGER))
+                  ELSE GREATEST(0, EXTRACT(EPOCH FROM (NOW() - check_in_time))::INTEGER)
+                END
+              ), 0) as total_seconds
+       FROM attendance_sessions
+       WHERE student_id = $1
+         AND is_valid_session = true
+         AND status NOT IN ('ABSENT', 'INVALID_SESSION')
+         AND check_in_time >= DATE_TRUNC('week', NOW() - INTERVAL '7 weeks')
+       GROUP BY DATE_TRUNC('week', check_in_time)
+       ORDER BY week_start ASC`,
+      [studentId]
+    );
+
+    const weeklyTrend = weeklyRes.rows.map((row: any) => {
+      const d = new Date(row.week_start);
+      const attendedDays = Number(row.attended_days || 0);
+      return {
+        date: d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+        label: `Wk of ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`,
+        studyHours: Math.round((Number(row.total_seconds || 0) / 3600) * 10) / 10,
+        attendedDays,
+        checkIns: Number(row.check_ins || 0),
+        attendancePct: Math.min(100, Math.round((attendedDays / 7) * 100)),
+      };
+    });
+
+    // Monthly aggregate trend (last 6 months)
+    const monthlyAggRes = await query(
+      `SELECT DATE_TRUNC('month', check_in_time)::date as month_start,
+              COUNT(DISTINCT DATE(check_in_time))::int as attended_days,
+              COUNT(*)::int as check_ins,
+              COALESCE(SUM(
+                CASE
+                  WHEN check_out_time IS NOT NULL THEN COALESCE(NULLIF(duration_seconds, 0), GREATEST(0, EXTRACT(EPOCH FROM (check_out_time - check_in_time))::INTEGER))
+                  ELSE GREATEST(0, EXTRACT(EPOCH FROM (NOW() - check_in_time))::INTEGER)
+                END
+              ), 0) as total_seconds
+       FROM attendance_sessions
+       WHERE student_id = $1
+         AND is_valid_session = true
+         AND status NOT IN ('ABSENT', 'INVALID_SESSION')
+         AND check_in_time >= DATE_TRUNC('month', NOW() - INTERVAL '5 months')
+       GROUP BY DATE_TRUNC('month', check_in_time)
+       ORDER BY month_start ASC`,
+      [studentId]
+    );
+
+    const monthlyAggregateTrend = monthlyAggRes.rows.map((row: any) => {
+      const d = new Date(row.month_start);
+      const attendedDays = Number(row.attended_days || 0);
+      const daysInMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() || 30;
+      return {
+        date: d.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }),
+        label: d.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }),
+        studyHours: Math.round((Number(row.total_seconds || 0) / 3600) * 10) / 10,
+        attendedDays,
+        totalDaysInPeriod: daysInMonth,
+        checkIns: Number(row.check_ins || 0),
+        attendancePct: Math.min(100, Math.round((attendedDays / daysInMonth) * 100)),
+      };
+    });
+
+    res.status(200).json({
+      success: true,
+      monthlyTrend: dailyTrend,
+      weeklyTrend,
+      monthlyAggregateTrend,
+    });
   } catch (err) {
     console.error('getMonthlyAttendance failed:', err);
     res.status(500).json({ success: false, message: 'Failed to retrieve monthly trend.' });

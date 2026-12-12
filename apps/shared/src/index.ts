@@ -92,7 +92,7 @@ export interface StudentDashboardResponse {
     attendance_date: string;
     check_in?: string | null;
     check_out?: string | null;
-    status: 'present' | 'absent' | 'late';
+    status: 'present' | 'absent';
     duration?: string | null;
   }>;
   complaints: Array<{
@@ -131,15 +131,13 @@ export interface AttendanceRecord {
   attendance_date: string;
   check_in?: string | null;
   check_out?: string | null;
-  status: 'present' | 'absent' | 'late';
+  status: 'present' | 'absent';
   duration?: string | null;
-  late_minutes?: number | null;
 }
 
 export interface AttendanceAnalytics {
   overallRate: number;
   presentDays: number;
-  lateDays: number;
   absentDays: number;
   totalHours: string;
 }

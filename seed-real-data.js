@@ -1,8 +1,19 @@
 const { Client } = require('pg');
 const bcrypt = require('bcryptjs');
+const dotenv = require('dotenv');
+
+dotenv.config();
 
 async function seedData() {
-  const client = new Client({ connectionString: 'postgresql://postgres:sumit@localhost:5432/library_db' });
+  const dbUrl = process.env.DATABASE_URL;
+  if (!dbUrl) {
+    throw new Error('DATABASE_URL environment variable is missing.');
+  }
+  const isNeon = dbUrl.includes('.neon.tech');
+  const client = new Client({
+    connectionString: dbUrl,
+    ssl: isNeon ? { rejectUnauthorized: false } : false
+  });
   await client.connect();
 
   try {

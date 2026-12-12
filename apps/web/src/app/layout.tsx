@@ -16,10 +16,28 @@ const outfit = Outfit({
 });
 
 export const metadata: Metadata = {
-  title: "Student Library Management System | SaaS Portal",
-  description: "Next-generation management system for private reading rooms, study centers, and library branches.",
+  applicationName: "StudyNest",
+  title: "StudyNest | Smart Study Centre & Reading Room Management",
+  description: "Smart Study Centre & Reading Room Management Platform. Your Space. Your Focus. Your Success.",
   manifest: "/manifest.json",
+  icons: {
+    icon: "/icon.svg",
+    apple: "/icon.svg",
+  },
 };
+
+const THEME_INIT_SCRIPT = `
+(function() {
+  try {
+    var saved = localStorage.getItem('theme');
+    var theme = (saved === 'light' || saved === 'dark') ? saved : 'dark';
+    var root = document.documentElement;
+    root.classList.remove('light', 'dark');
+    root.classList.add(theme);
+    root.style.colorScheme = theme;
+  } catch (e) {}
+})();
+`;
 
 export default function RootLayout({
   children,
@@ -29,9 +47,13 @@ export default function RootLayout({
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${inter.variable} ${outfit.variable} h-full antialiased`}
     >
-      <body className="min-h-full bg-slate-950 text-slate-100 flex flex-col font-sans">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="min-h-full bg-[var(--background)] text-[var(--text-primary)] flex flex-col font-sans">
         <Providers>{children}</Providers>
       </body>
     </html>

@@ -27,6 +27,7 @@ import { getActivityFeed } from '../controllers/activity.controller';
 import {
   createBranch,
   getBranches,
+  getBranchById,
   updateBranch,
   deleteBranch,
   createFloor,
@@ -55,6 +56,7 @@ import {
   updateRole,
   deleteRole,
   getEmployees,
+  getEmployeeById,
   createEmployee,
   updateEmployee,
   deleteEmployee,
@@ -77,6 +79,7 @@ router.use(authenticateJWT);
 // Branches routes
 router.post('/branches', checkPermission('admin:all'), createBranch);
 router.get('/branches', getBranches);
+router.get('/branches/:id', getBranchById);
 router.put('/branches/:id', checkPermission('admin:all'), updateBranch);
 router.delete('/branches/:id', checkPermission('admin:all'), deleteBranch);
 
@@ -119,6 +122,7 @@ router.delete('/roles/:id', checkPermission('employee:write'), deleteRole);
 
 // Employees routes
 router.get('/employees', checkPermission('employee:read'), getEmployees);
+router.get('/employees/:id', checkPermission('employee:read'), getEmployeeById);
 router.post('/employees', checkPermission('employee:write'), createEmployee);
 router.put('/employees/:id', checkPermission('employee:write'), updateEmployee);
 router.delete('/employees/:id', checkPermission('employee:delete'), deleteEmployee);

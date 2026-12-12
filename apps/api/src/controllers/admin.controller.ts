@@ -7,6 +7,7 @@ const branchSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
   address: z.string().min(5, 'Address must be at least 5 characters'),
   contactNumber: z.string().optional(),
+  status: z.enum(['active', 'inactive']).optional(),
 });
 
 const floorSchema = z.object({
@@ -150,22 +151,129 @@ export const createBranch = async (req: Request, res: Response) => {
 
 export const getBranches = async (req: Request, res: Response) => {
   try {
-    let result;
-    if (req.user?.branchId) {
-      result = await query(
-        'SELECT * FROM branches WHERE tenant_id = $1 AND id = $2 ORDER BY created_at DESC',
-        [req.tenantId, req.user.branchId]
-      );
-    } else {
-      result = await query(
-        'SELECT * FROM branches WHERE tenant_id = $1 ORDER BY created_at DESC',
-        [req.tenantId]
-      );
-    }
+    const branchFilter = req.user?.branchId ? ' AND b.id = $2' : '';
+    const params = req.user?.branchId ? [req.tenantId, req.user.branchId] : [req.tenantId];
+
+    const result = await query(
+      `WITH branch_student_counts AS (
+         SELECT branch_id, COUNT(*)::int as total_students
+         FROM students
+         GROUP BY branch_id
+       ),
+       branch_user_counts AS (
+         SELECT branch_id, COUNT(*)::int as total_employees
+         FROM users
+         GROUP BY branch_id
+       ),
+       branch_seat_counts AS (
+         SELECT fl.branch_id,
+                COUNT(st.id)::int as total_seats,
+                COUNT(CASE WHEN st.status = 'occupied' THEN 1 END)::int as occupied_seats
+         FROM seats st
+         JOIN rooms rm ON st.room_id = rm.id
+         JOIN floors fl ON rm.floor_id = fl.id
+         GROUP BY fl.branch_id
+       ),
+       branch_admin_users AS (
+         SELECT DISTINCT ON (u.branch_id)
+           u.branch_id,
+           u.name as branch_admin_name,
+           u.email as branch_admin_email,
+           u.mobile as branch_admin_mobile
+         FROM users u
+         LEFT JOIN roles r ON u.role_id = r.id
+         WHERE u.branch_id IS NOT NULL
+         ORDER BY u.branch_id, (CASE WHEN r.name = 'Branch Admin' THEN 0 ELSE 1 END), u.created_at ASC
+       )
+       SELECT 
+         b.*,
+         COALESCE(b.status, 'active') as status,
+         COALESCE(bsc.total_students, 0) as total_students,
+         COALESCE(buc.total_employees, 0) as total_employees,
+         COALESCE(bse.total_seats, 0) as total_seats,
+         COALESCE(bse.occupied_seats, 0) as occupied_seats,
+         COALESCE(bau.branch_admin_name, 'Unassigned') as branch_admin_name,
+         COALESCE(bau.branch_admin_email, '') as branch_admin_email,
+         COALESCE(bau.branch_admin_mobile, b.contact_number) as branch_admin_mobile
+       FROM branches b 
+       LEFT JOIN branch_student_counts bsc ON bsc.branch_id = b.id
+       LEFT JOIN branch_user_counts buc ON buc.branch_id = b.id
+       LEFT JOIN branch_seat_counts bse ON bse.branch_id = b.id
+       LEFT JOIN branch_admin_users bau ON bau.branch_id = b.id
+       WHERE b.tenant_id = $1 ${branchFilter}
+       ORDER BY b.created_at DESC`,
+      params
+    );
     res.status(200).json({ success: true, branches: result.rows });
   } catch (err) {
     console.error('Error fetching branches:', err);
     res.status(500).json({ success: false, message: 'Failed to fetch branches.' });
+  }
+};
+
+export const getBranchById = async (req: Request, res: Response) => {
+  try {
+    const branchId = req.params.id;
+    if (req.user?.branchId && req.user.branchId !== branchId) {
+      return res.status(403).json({ success: false, message: 'Access denied to this branch.' });
+    }
+
+    const result = await query(
+      `SELECT b.*,
+         COALESCE(b.status, 'active') as status,
+         (SELECT COUNT(*)::int FROM students s WHERE s.branch_id = b.id) as total_students,
+         (SELECT COUNT(*)::int FROM users u WHERE u.branch_id = b.id) as total_employees,
+         (SELECT COUNT(*)::int FROM seats st 
+          JOIN rooms rm ON st.room_id = rm.id 
+          JOIN floors fl ON rm.floor_id = fl.id 
+          WHERE fl.branch_id = b.id) as total_seats,
+         (SELECT COUNT(*)::int FROM seats st 
+          JOIN rooms rm ON st.room_id = rm.id 
+          JOIN floors fl ON rm.floor_id = fl.id 
+          WHERE fl.branch_id = b.id AND st.status = 'occupied') as occupied_seats,
+         COALESCE(
+           (SELECT u.name FROM users u 
+            JOIN roles r ON u.role_id = r.id 
+            WHERE u.branch_id = b.id AND r.name = 'Branch Admin' 
+            ORDER BY u.created_at ASC LIMIT 1),
+           (SELECT u.name FROM users u 
+            WHERE u.branch_id = b.id 
+            ORDER BY u.created_at ASC LIMIT 1),
+           'Unassigned'
+         ) as branch_admin_name,
+         COALESCE(
+           (SELECT u.email FROM users u 
+            JOIN roles r ON u.role_id = r.id 
+            WHERE u.branch_id = b.id AND r.name = 'Branch Admin' 
+            ORDER BY u.created_at ASC LIMIT 1),
+           (SELECT u.email FROM users u 
+            WHERE u.branch_id = b.id 
+            ORDER BY u.created_at ASC LIMIT 1),
+           ''
+         ) as branch_admin_email,
+         COALESCE(
+           (SELECT u.mobile FROM users u 
+            JOIN roles r ON u.role_id = r.id 
+            WHERE u.branch_id = b.id AND r.name = 'Branch Admin' 
+            ORDER BY u.created_at ASC LIMIT 1),
+           (SELECT u.mobile FROM users u 
+            WHERE u.branch_id = b.id 
+            ORDER BY u.created_at ASC LIMIT 1),
+           b.contact_number
+         ) as branch_admin_mobile
+       FROM branches b 
+       WHERE b.tenant_id = $1 AND b.id = $2`,
+      [req.tenantId, branchId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Branch not found.' });
+    }
+
+    res.status(200).json({ success: true, branch: result.rows[0] });
+  } catch (err) {
+    console.error('Error fetching branch details:', err);
+    res.status(500).json({ success: false, message: 'Failed to fetch branch details.' });
   }
 };
 
@@ -199,6 +307,11 @@ export const updateBranch = async (req: Request, res: Response) => {
     if (data.contactNumber !== undefined) {
       updates.push(`contact_number = $${valIdx}`);
       values.push(data.contactNumber || null);
+      valIdx++;
+    }
+    if (data.status !== undefined) {
+      updates.push(`status = $${valIdx}`);
+      values.push(data.status);
       valIdx++;
     }
 
@@ -855,6 +968,22 @@ export const updatePlan = async (req: Request, res: Response) => {
 export const deletePlan = async (req: Request, res: Response) => {
   try {
     const planId = req.params.id;
+
+    // Find a fallback plan to reassign references if any exist
+    const otherPlans = await query(
+      'SELECT id FROM plans WHERE tenant_id = $1 AND id != $2 LIMIT 1',
+      [req.tenantId, planId]
+    );
+
+    const fallbackPlanId = otherPlans.rows[0]?.id || null;
+
+    if (fallbackPlanId) {
+      await query(
+        'UPDATE student_subscriptions SET plan_id = $1 WHERE plan_id = $2',
+        [fallbackPlanId, planId]
+      );
+    }
+
     const result = await query(
       'DELETE FROM plans WHERE id = $1 AND tenant_id = $2 RETURNING id',
       [planId, req.tenantId]
@@ -870,7 +999,7 @@ export const deletePlan = async (req: Request, res: Response) => {
     if (err.code === '23503') {
       return res.status(400).json({
         success: false,
-        message: 'Cannot delete plan because it is currently assigned to one or more active student subscriptions.',
+        message: 'Cannot delete plan because it is currently assigned to active student subscriptions.',
       });
     }
     res.status(500).json({ success: false, message: 'Failed to delete plan.' });
@@ -991,6 +1120,30 @@ export const updateSeatType = async (req: Request, res: Response) => {
 export const deleteSeatType = async (req: Request, res: Response) => {
   try {
     const seatTypeId = req.params.id;
+
+    // Find a fallback seat type to reassign references if any exist
+    const otherTypes = await query(
+      'SELECT id FROM seat_types WHERE tenant_id = $1 AND id != $2 LIMIT 1',
+      [req.tenantId, seatTypeId]
+    );
+
+    const fallbackTypeId = otherTypes.rows[0]?.id || null;
+
+    if (fallbackTypeId) {
+      await query(
+        'UPDATE seats SET seat_type_id = $1 WHERE seat_type_id = $2',
+        [fallbackTypeId, seatTypeId]
+      );
+      await query(
+        'UPDATE student_subscriptions SET seat_type_id = $1 WHERE seat_type_id = $2',
+        [fallbackTypeId, seatTypeId]
+      );
+      await query(
+        'UPDATE waiting_list SET requested_seat_type_id = $1 WHERE requested_seat_type_id = $2',
+        [fallbackTypeId, seatTypeId]
+      );
+    }
+
     const result = await query(
       'DELETE FROM seat_types WHERE id = $1 AND tenant_id = $2 RETURNING id',
       [seatTypeId, req.tenantId]
@@ -1053,7 +1206,9 @@ const expenseCreateSchema = z.object({
  */
 export const getPermissions = async (req: Request, res: Response) => {
   try {
-    const result = await query('SELECT * FROM permissions ORDER BY module ASC, name ASC');
+    const result = await query(
+      "SELECT * FROM permissions WHERE module != 'platform' AND name != 'platform:manage' ORDER BY module ASC, name ASC"
+    );
     res.status(200).json({ success: true, permissions: result.rows });
   } catch (err) {
     console.error('Error fetching permissions:', err);
@@ -1080,7 +1235,8 @@ export const getRoles = async (req: Request, res: Response) => {
        FROM roles r
        LEFT JOIN role_permissions rp ON r.id = rp.role_id
        LEFT JOIN permissions p ON rp.permission_id = p.id
-       WHERE r.tenant_id = $1 OR r.is_system_role = true
+       WHERE (r.tenant_id = $1 OR r.is_system_role = true)
+         AND r.name NOT IN ('Platform Admin', 'Student')
        GROUP BY r.id
        ORDER BY r.is_system_role DESC, r.name ASC`,
       [req.tenantId]
@@ -1096,6 +1252,10 @@ export const createRole = async (req: Request, res: Response) => {
   const client = pool;
   try {
     const { name, permissions } = roleCreateSchema.parse(req.body);
+    const normalizedName = name.trim().toLowerCase();
+    if (normalizedName === 'platform admin' || normalizedName === 'platformadmin' || normalizedName === 'student') {
+      return res.status(400).json({ success: false, message: `Creating '${name}' role is prohibited.` });
+    }
     const dbClient = await client.connect();
 
     try {
@@ -1245,9 +1405,10 @@ import bcrypt from 'bcryptjs';
 
 export const getEmployees = async (req: Request, res: Response) => {
   try {
+    const effectiveBranchId = req.user?.branchId || (req.query.branchId as string);
     let result;
-    if (req.user?.branchId) {
-      const isBranchAdmin = req.user.role === 'Branch Admin';
+    if (effectiveBranchId) {
+      const isBranchAdmin = req.user?.role === 'Branch Admin';
       let q = `SELECT u.id, u.name, u.email, u.mobile, u.is_active, u.created_at, u.branch_id, u.salary, u.shift_type, r.name as role_name, r.id as role_id, b.name as branch_name
          FROM users u
          JOIN roles r ON u.role_id = r.id
@@ -1257,7 +1418,7 @@ export const getEmployees = async (req: Request, res: Response) => {
         q += " AND r.name != 'Branch Admin'";
       }
       q += " ORDER BY u.created_at DESC";
-      result = await query(q, [req.tenantId, req.user.branchId]);
+      result = await query(q, [req.tenantId, effectiveBranchId]);
     } else {
       result = await query(
         `SELECT u.id, u.name, u.email, u.mobile, u.is_active, u.created_at, u.branch_id, u.salary, u.shift_type, r.name as role_name, r.id as role_id, b.name as branch_name
@@ -1273,6 +1434,172 @@ export const getEmployees = async (req: Request, res: Response) => {
   } catch (err) {
     console.error('Error fetching employees:', err);
     res.status(500).json({ success: false, message: 'Failed to fetch employees.' });
+  }
+};
+
+export const getEmployeeById = async (req: Request, res: Response) => {
+  try {
+    const employeeId = req.params.id;
+
+    // 1. Employee baseline info + branch
+    const empRes = await query(
+      `SELECT u.id, u.name, u.email, u.mobile, u.is_active, u.created_at, u.branch_id, u.salary, u.shift_type,
+              r.name as role_name, r.id as role_id, b.name as branch_name, b.address as branch_address
+       FROM users u
+       JOIN roles r ON u.role_id = r.id
+       LEFT JOIN branches b ON u.branch_id = b.id
+       WHERE u.id = $1 AND u.tenant_id = $2`,
+      [employeeId, req.tenantId]
+    );
+
+    if (empRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Employee not found.' });
+    }
+
+    const employee = empRes.rows[0];
+
+    // Branch Admin isolation
+    if (req.user?.branchId && employee.branch_id !== req.user.branchId) {
+      return res.status(403).json({ success: false, message: 'Unauthorized employee access.' });
+    }
+
+    // 2. Salary Profile
+    let salaryProfile = null;
+    try {
+      const profileRes = await query(
+        `SELECT id, employee_id, base_salary, allowances, deductions, bank_name,
+                account_number as bank_account_number, account_number,
+                ifsc_code as bank_ifsc, ifsc_code, pan_number
+         FROM employee_salary_profiles 
+         WHERE employee_id = $1`,
+        [employeeId]
+      );
+      salaryProfile = profileRes.rows[0] || null;
+    } catch (e) {
+      console.warn('Salary profile fetch note:', e);
+    }
+
+    // 3. Past Payslips
+    let payslips: any[] = [];
+    try {
+      const payslipsRes = await query(
+        `SELECT id, employee_id, month_year, base_salary, allowances, deductions, bonus,
+                advance_deduction, unpaid_leaves, leave_deduction, net_salary, status,
+                payment_mode, payment_date, payment_date as paid_at, remarks, created_at
+         FROM payslips
+         WHERE employee_id = $1 
+         ORDER BY month_year DESC 
+         LIMIT 24`,
+        [employeeId]
+      );
+      payslips = payslipsRes.rows;
+    } catch (e) {
+      console.warn('Payslips fetch note:', e);
+    }
+
+    // 4. Direct Salary Payments
+    let salaryPayments: any[] = [];
+    try {
+      const directSalaryPaymentsRes = await query(
+        `SELECT sp.*, u.name as paid_by_name
+         FROM salary_payments sp
+         LEFT JOIN users u ON sp.paid_by = u.id
+         WHERE sp.employee_id = $1
+         ORDER BY sp.payment_date DESC, sp.created_at DESC
+         LIMIT 24`,
+        [employeeId]
+      );
+      salaryPayments = directSalaryPaymentsRes.rows;
+    } catch (e) {
+      console.warn('Salary payments fetch note:', e);
+    }
+
+    // 5. Attendance History & Statistics
+    let attendance: any[] = [];
+    let attendanceStats = {
+      total_records: 0,
+      present_days: 0,
+      absent_days: 0,
+      half_days: 0,
+      leave_days: 0,
+      total_hours_worked: 0,
+    };
+
+    try {
+      const attendanceRes = await query(
+        `SELECT id, employee_id, attendance_date, status, check_in, check_out,
+                check_in as check_in_time, check_out as check_out_time,
+                shift_type, remarks, created_at,
+                CASE 
+                  WHEN check_in IS NOT NULL AND check_out IS NOT NULL 
+                  THEN ROUND((EXTRACT(EPOCH FROM (check_out - check_in)) / 3600)::numeric, 1)
+                  ELSE 0
+                END as total_hours
+         FROM employee_attendance 
+         WHERE employee_id = $1 
+         ORDER BY attendance_date DESC 
+         LIMIT 30`,
+        [employeeId]
+      );
+      attendance = attendanceRes.rows;
+
+      const attendanceStatsRes = await query(
+        `SELECT 
+           COUNT(*) as total_records,
+           COUNT(CASE WHEN status = 'present' THEN 1 END) as present_days,
+           COUNT(CASE WHEN status = 'absent' THEN 1 END) as absent_days,
+           COUNT(CASE WHEN status = 'half_day' THEN 1 END) as half_days,
+           COUNT(CASE WHEN status LIKE 'leave%' THEN 1 END) as leave_days,
+           COALESCE(ROUND(SUM(
+             CASE 
+               WHEN check_in IS NOT NULL AND check_out IS NOT NULL 
+               THEN (EXTRACT(EPOCH FROM (check_out - check_in)) / 3600)
+               ELSE 0
+             END
+           )::numeric, 1), 0) as total_hours_worked
+         FROM employee_attendance
+         WHERE employee_id = $1`,
+        [employeeId]
+      );
+      if (attendanceStatsRes.rows[0]) {
+        attendanceStats = attendanceStatsRes.rows[0];
+      }
+    } catch (e) {
+      console.warn('Attendance fetch note:', e);
+    }
+
+    // 6. Advances / Loans
+    let advances: any[] = [];
+    try {
+      const advancesRes = await query(
+        `SELECT id, employee_id, amount, repayment_monthly,
+                repayment_monthly as monthly_deduction, remaining_balance,
+                request_date, status, remarks, created_at
+         FROM advance_salaries 
+         WHERE employee_id = $1 
+         ORDER BY created_at DESC 
+         LIMIT 10`,
+        [employeeId]
+      );
+      advances = advancesRes.rows;
+    } catch (e) {
+      console.warn('Advances fetch note:', e);
+    }
+
+    res.status(200).json({
+      success: true,
+      employee,
+      salaryProfile,
+      payslips,
+      directSalaryPayments: salaryPayments,
+      salaryPayments,
+      attendance,
+      attendanceStats,
+      advances,
+    });
+  } catch (err: any) {
+    console.error('Error fetching employee details:', err);
+    res.status(500).json({ success: false, message: 'Failed to fetch employee details.' });
   }
 };
 
@@ -1577,6 +1904,144 @@ export const sendBulkNotification = async (req: Request, res: Response) => {
   }
 };
 
+// -------------------------------------------------------------
+// Global Date-Range Calculation Helper (Asia/Kolkata timezone)
+// -------------------------------------------------------------
+interface DateRangeConfig {
+  preset: string;
+  start: Date;
+  end: Date;
+  prevStart: Date;
+  prevEnd: Date;
+  label: string;
+  formattedSubtitle: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string;   // YYYY-MM-DD
+}
+
+function parseDateRange(preset?: string, customStart?: string, customEnd?: string): DateRangeConfig {
+  const istOffsetMs = (5 * 60 + 30) * 60 * 1000;
+  const now = new Date();
+  const istNow = new Date(now.getTime() + istOffsetMs);
+
+  const y = istNow.getUTCFullYear();
+  const m = istNow.getUTCMonth(); // 0-indexed
+  const d = istNow.getUTCDate();
+
+  const toIstMidnight = (year: number, month: number, day: number) => {
+    return new Date(Date.UTC(year, month, day, 0, 0, 0, 0) - istOffsetMs);
+  };
+  const toIstEndOfDay = (year: number, month: number, day: number) => {
+    return new Date(Date.UTC(year, month, day, 23, 59, 59, 999) - istOffsetMs);
+  };
+
+  let start: Date;
+  let end: Date;
+  let activePreset = preset || 'last_30_days';
+  let label = '';
+
+  if (activePreset === 'custom' && customStart && customEnd) {
+    const [sy, sm, sd] = customStart.split('-').map(Number);
+    const [ey, em, ed] = customEnd.split('-').map(Number);
+    start = toIstMidnight(sy, sm - 1, sd);
+    end = toIstEndOfDay(ey, em - 1, ed);
+    label = 'Custom Range';
+  } else {
+    switch (activePreset) {
+      case 'today':
+        start = toIstMidnight(y, m, d);
+        end = toIstEndOfDay(y, m, d);
+        label = 'Today';
+        break;
+      case 'yesterday':
+        start = toIstMidnight(y, m, d - 1);
+        end = toIstEndOfDay(y, m, d - 1);
+        label = 'Yesterday';
+        break;
+      case 'last_7_days':
+        start = toIstMidnight(y, m, d - 6);
+        end = toIstEndOfDay(y, m, d);
+        label = 'Last 7 Days';
+        break;
+      case 'last_3_months':
+        start = toIstMidnight(y, m - 3, d);
+        end = toIstEndOfDay(y, m, d);
+        label = 'Last 3 Months';
+        break;
+      case 'last_6_months':
+        start = toIstMidnight(y, m - 6, d);
+        end = toIstEndOfDay(y, m, d);
+        label = 'Last 6 Months';
+        break;
+      case 'last_1_year':
+        start = toIstMidnight(y - 1, m, d);
+        end = toIstEndOfDay(y, m, d);
+        label = 'Last 1 Year';
+        break;
+      case 'this_month':
+        start = toIstMidnight(y, m, 1);
+        end = toIstEndOfDay(y, m, d);
+        label = 'This Month';
+        break;
+      case 'previous_month': {
+        start = toIstMidnight(y, m - 1, 1);
+        const lastDayOfPrevMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        end = toIstEndOfDay(y, m - 1, lastDayOfPrevMonth);
+        label = 'Previous Month';
+        break;
+      }
+      case 'this_year':
+        start = toIstMidnight(y, 0, 1);
+        end = toIstEndOfDay(y, m, d);
+        label = 'This Year';
+        break;
+      case 'all_time':
+        start = toIstMidnight(2020, 0, 1);
+        end = toIstEndOfDay(y, m, d);
+        label = 'All Time';
+        break;
+      case 'last_30_days':
+      default:
+        activePreset = 'last_30_days';
+        start = toIstMidnight(y, m, d - 29);
+        end = toIstEndOfDay(y, m, d);
+        label = 'Last 30 Days';
+        break;
+    }
+  }
+
+  const durationMs = Math.max(1000, end.getTime() - start.getTime() + 1);
+  const prevEnd = new Date(start.getTime() - 1);
+  const prevStart = new Date(prevEnd.getTime() - durationMs + 1);
+
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const startIst = new Date(start.getTime() + istOffsetMs);
+  const endIst = new Date(end.getTime() + istOffsetMs);
+  let formattedSubtitle = '';
+  if (startIst.getUTCFullYear() === endIst.getUTCFullYear() && startIst.getUTCMonth() === endIst.getUTCMonth() && startIst.getUTCDate() === endIst.getUTCDate()) {
+    formattedSubtitle = `${months[startIst.getUTCMonth()]} ${startIst.getUTCDate()}, ${startIst.getUTCFullYear()}`;
+  } else if (startIst.getUTCFullYear() === endIst.getUTCFullYear()) {
+    formattedSubtitle = `${months[startIst.getUTCMonth()]} ${startIst.getUTCDate()} – ${months[endIst.getUTCMonth()]} ${endIst.getUTCDate()}, ${endIst.getUTCFullYear()}`;
+  } else {
+    formattedSubtitle = `${months[startIst.getUTCMonth()]} ${startIst.getUTCDate()}, ${startIst.getUTCFullYear()} – ${months[endIst.getUTCMonth()]} ${endIst.getUTCDate()}, ${endIst.getUTCFullYear()}`;
+  }
+
+  const startIso = `${startIst.getUTCFullYear()}-${String(startIst.getUTCMonth() + 1).padStart(2, '0')}-${String(startIst.getUTCDate()).padStart(2, '0')}`;
+  const endIso = `${endIst.getUTCFullYear()}-${String(endIst.getUTCMonth() + 1).padStart(2, '0')}-${String(endIst.getUTCDate()).padStart(2, '0')}`;
+
+  return {
+    preset: activePreset,
+    start,
+    end,
+    prevStart,
+    prevEnd,
+    label,
+    formattedSubtitle,
+    startDate: startIso,
+    endDate: endIso
+  };
+}
+
 export const getDashboardStats = async (req: Request, res: Response) => {
   try {
     const isSuperAdmin = req.user?.role === 'Super Admin';
@@ -1584,389 +2049,420 @@ export const getDashboardStats = async (req: Request, res: Response) => {
 
     // Enforce branch-level data scoping: Non-Super-Admins are strictly bound to their assigned branchId
     const branchId = isSuperAdmin ? (req.query.branchId as string | undefined) : (req.user?.branchId as string | undefined);
+    const { startDate, endDate, preset } = req.query as { startDate?: string; endDate?: string; preset?: string };
 
-    // 1. Total Branches
-    const totalBranchesRes = await query(
-      'SELECT COUNT(*) as count FROM branches WHERE tenant_id = $1',
-      [tenantId]
-    );
-    const totalBranches = parseInt(totalBranchesRes.rows[0]?.count || '0', 10);
+    // Parse date range in Asia/Kolkata
+    const range = parseDateRange(preset, startDate, endDate);
+    const istOffsetMs = (5 * 60 + 30) * 60 * 1000;
+    const now = new Date();
+    const istNow = new Date(now.getTime() + istOffsetMs);
+    const todayStart = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate(), 0, 0, 0, 0) - istOffsetMs);
 
-    // 2. Active Students Count
-    let activeStudentsQuery = `
-      SELECT COUNT(*) as count 
-      FROM students s
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND s.status = 'active'
-    `;
-    const activeStudentsParams: any[] = [tenantId];
-    if (branchId) {
-      activeStudentsQuery += ` AND s.branch_id = $2`;
-      activeStudentsParams.push(branchId);
-    }
-    const activeStudentsRes = await query(activeStudentsQuery, activeStudentsParams);
-    const activeStudentsCount = parseInt(activeStudentsRes.rows[0]?.count || '0', 10);
+    // -------------------------------------------------------------
+    // Consolidated High-Performance Query Bundle (Fits in Connection Pool)
+    // -------------------------------------------------------------
+    const [
+      coreCountsRes,
+      paymentsSummaryRes,
+      expensesSummaryRes,
+      payrollSummaryRes,
+      subsSummaryRes,
+      attendanceSummaryRes,
+      seatDistributionRes,
+      catExpensesRes,
+      recentLogsRes,
+      recentSalariesRes,
+      recentFeesRes
+    ] = await Promise.all([
+      // 1. Consolidated Core Entity Counts (Branches, Employees, Students, Seats)
+      query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM branches WHERE tenant_id = $1) as total_branches,
+           (SELECT COUNT(*)::int FROM users u JOIN roles r ON u.role_id = r.id JOIN branches b ON u.branch_id = b.id WHERE b.tenant_id = $1 AND r.name = 'Employee' AND ($2::uuid IS NULL OR u.branch_id = $2::uuid)) as total_employees,
+           (SELECT COUNT(CASE WHEN s.status = 'active' THEN 1 END)::int FROM students s JOIN branches b ON s.branch_id = b.id WHERE b.tenant_id = $1 AND ($2::uuid IS NULL OR s.branch_id = $2::uuid)) as active_students,
+           (SELECT COUNT(*)::int FROM students s JOIN branches b ON s.branch_id = b.id WHERE b.tenant_id = $1 AND ($2::uuid IS NULL OR s.branch_id = $2::uuid)) as total_students,
+           (SELECT COUNT(CASE WHEN s.status = 'expired' THEN 1 END)::int FROM students s JOIN branches b ON s.branch_id = b.id WHERE b.tenant_id = $1 AND ($2::uuid IS NULL OR s.branch_id = $2::uuid)) as expired_students,
+           (SELECT COUNT(*)::int FROM seats se JOIN rooms r ON se.room_id = r.id JOIN floors f ON r.floor_id = f.id JOIN branches b ON f.branch_id = b.id WHERE b.tenant_id = $1 AND ($2::uuid IS NULL OR b.id = $2::uuid)) as total_seats,
+           (SELECT COUNT(CASE WHEN se.status = 'occupied' THEN 1 END)::int FROM seats se JOIN rooms r ON se.room_id = r.id JOIN floors f ON r.floor_id = f.id JOIN branches b ON f.branch_id = b.id WHERE b.tenant_id = $1 AND ($2::uuid IS NULL OR b.id = $2::uuid)) as occupied_seats,
+           (SELECT COUNT(CASE WHEN se.status = 'available' THEN 1 END)::int FROM seats se JOIN rooms r ON se.room_id = r.id JOIN floors f ON r.floor_id = f.id JOIN branches b ON f.branch_id = b.id WHERE b.tenant_id = $1 AND ($2::uuid IS NULL OR b.id = $2::uuid)) as available_seats`,
+        [tenantId, branchId || null]
+      ),
 
-    // 3. Total Students
-    let totalStudentsQuery = `
-      SELECT COUNT(*) as count 
-      FROM students s
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1
-    `;
-    const totalStudentsParams: any[] = [tenantId];
-    if (branchId) {
-      totalStudentsQuery += ` AND s.branch_id = $2`;
-      totalStudentsParams.push(branchId);
-    }
-    const totalStudentsRes = await query(totalStudentsQuery, totalStudentsParams);
-    const totalStudents = parseInt(totalStudentsRes.rows[0]?.count || '0', 10);
+      // 2. Consolidated Payments (Period, Prev Period, Today, Lifetime)
+      query(
+        `SELECT 
+           COALESCE(SUM(CASE WHEN p.payment_date >= $2 AND p.payment_date <= $3 THEN p.amount END), 0) as period_collection,
+           COALESCE(SUM(CASE WHEN p.payment_date >= $4 AND p.payment_date <= $5 THEN p.amount END), 0) as prev_collection,
+           COALESCE(SUM(CASE WHEN p.payment_date >= $6 THEN p.amount END), 0) as today_collection,
+           COALESCE(SUM(p.amount), 0) as all_time_revenue
+         FROM payments p
+         JOIN student_subscriptions ss ON p.subscription_id = ss.id
+         JOIN students s ON ss.student_id = s.id
+         JOIN branches b ON s.branch_id = b.id
+         WHERE b.tenant_id = $1 AND p.payment_status = 'completed'
+           AND ($7::uuid IS NULL OR s.branch_id = $7::uuid)`,
+        [tenantId, range.start, range.end, range.prevStart, range.prevEnd, todayStart, branchId || null]
+      ),
 
-    // 4. Expired Students Count
-    let expiredStudentsQuery = `
-      SELECT COUNT(*) as count 
-      FROM students s
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND s.status = 'expired'
-    `;
-    const expiredStudentsParams: any[] = [tenantId];
-    if (branchId) {
-      expiredStudentsQuery += ` AND s.branch_id = $2`;
-      expiredStudentsParams.push(branchId);
-    }
-    const expiredStudentsRes = await query(expiredStudentsQuery, expiredStudentsParams);
-    const expiredStudentsCount = parseInt(expiredStudentsRes.rows[0]?.count || '0', 10);
+      // 3. Consolidated Expenses (Period, Prev Period, Lifetime)
+      query(
+        `SELECT
+           COALESCE(SUM(CASE WHEN e.expense_date >= $2::date AND e.expense_date <= $3::date THEN e.amount END), 0) as period_expenses,
+           COALESCE(SUM(CASE WHEN e.expense_date >= $4::date AND e.expense_date <= $5::date THEN e.amount END), 0) as prev_expenses,
+           COALESCE(SUM(e.amount), 0) as all_time_expenses
+         FROM expenses e
+         JOIN branches b ON e.branch_id = b.id
+         WHERE b.tenant_id = $1 AND e.category != 'salary'
+           AND ($6::uuid IS NULL OR e.branch_id = $6::uuid)`,
+        [tenantId, range.startDate, range.endDate, range.prevStart.toISOString().split('T')[0], range.prevEnd.toISOString().split('T')[0], branchId || null]
+      ),
 
-    // 5. Total Employees Count (Users with Employee role)
-    let totalEmployeesQuery = `
-      SELECT COUNT(*) as count 
-      FROM users u
-      JOIN roles r ON u.role_id = r.id
-      JOIN branches b ON u.branch_id = b.id
-      WHERE b.tenant_id = $1 AND r.name = 'Employee'
-    `;
-    const totalEmployeesParams: any[] = [tenantId];
-    if (branchId) {
-      totalEmployeesQuery += ` AND u.branch_id = $2`;
-      totalEmployeesParams.push(branchId);
-    }
-    const totalEmployeesRes = await query(totalEmployeesQuery, totalEmployeesParams);
-    const totalEmployees = parseInt(totalEmployeesRes.rows[0]?.count || '0', 10);
+      // 4. Consolidated Payroll (Period, Prev Period, Lifetime)
+      query(
+        `SELECT 
+           COALESCE(SUM(CASE WHEN p.payment_date >= $2 AND p.payment_date <= $3 THEN p.net_salary END), 0) as period_payroll,
+           COALESCE(SUM(CASE WHEN p.payment_date >= $4 AND p.payment_date <= $5 THEN p.net_salary END), 0) as prev_payroll,
+           COALESCE(SUM(p.net_salary), 0) as all_time_payroll
+         FROM payslips p
+         JOIN users u ON p.employee_id = u.id
+         LEFT JOIN branches b ON u.branch_id = b.id
+         WHERE u.tenant_id = $1 AND p.status = 'paid'
+           AND ($6::uuid IS NULL OR u.branch_id = $6::uuid)`,
+        [tenantId, range.start, range.end, range.prevStart, range.prevEnd, branchId || null]
+      ),
 
-    // 6. Monthly Revenue (Current Month)
-    let monthlyRevenueQuery = `
-      SELECT COALESCE(SUM(p.amount), 0) as total 
-      FROM payments p
-      JOIN student_subscriptions ss ON p.subscription_id = ss.id
-      JOIN students s ON ss.student_id = s.id
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND p.payment_status = 'completed' AND p.payment_date >= DATE_TRUNC('month', CURRENT_DATE)
-    `;
-    const monthlyRevenueParams: any[] = [tenantId];
-    if (branchId) {
-      monthlyRevenueQuery += ` AND s.branch_id = $2`;
-      monthlyRevenueParams.push(branchId);
-    }
-    const monthlyRevenueRes = await query(monthlyRevenueQuery, monthlyRevenueParams);
-    const monthlyRevenueVal = parseFloat(monthlyRevenueRes.rows[0]?.total || '0');
+      // 5. Consolidated Subscriptions (Pending Dues & Upcoming Renewals)
+      query(
+        `SELECT 
+           COALESCE(SUM(ss.due_amount), 0) as pending_collections,
+           COUNT(CASE WHEN ss.end_date <= CURRENT_DATE + INTERVAL '7 days' THEN 1 END)::int as pending_renewals
+         FROM student_subscriptions ss
+         JOIN students s ON ss.student_id = s.id
+         JOIN branches b ON s.branch_id = b.id
+         WHERE b.tenant_id = $1 AND ss.status = 'active'
+           AND ($2::uuid IS NULL OR s.branch_id = $2::uuid)`,
+        [tenantId, branchId || null]
+      ),
 
-    // 7. Total Revenue (All Time completed payments)
-    let totalRevenueQuery = `
-      SELECT COALESCE(SUM(p.amount), 0) as total 
-      FROM payments p
-      JOIN student_subscriptions ss ON p.subscription_id = ss.id
-      JOIN students s ON ss.student_id = s.id
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND p.payment_status = 'completed'
-    `;
-    const totalRevenueParams: any[] = [tenantId];
-    if (branchId) {
-      totalRevenueQuery += ` AND s.branch_id = $2`;
-      totalRevenueParams.push(branchId);
-    }
-    const totalRevenueRes = await query(totalRevenueQuery, totalRevenueParams);
-    const totalRevenue = parseFloat(totalRevenueRes.rows[0]?.total || '0');
+      // 6. Consolidated Attendance (Today Check-ins & Currently Present)
+      query(
+        `SELECT 
+           COUNT(DISTINCT a.student_id)::int as today_checkins,
+           COUNT(CASE WHEN a.check_out_time IS NULL THEN 1 END)::int as currently_present
+         FROM attendance_sessions a
+         JOIN students s ON a.student_id = s.id
+         JOIN branches b ON s.branch_id = b.id
+         WHERE b.tenant_id = $1 AND a.check_in_time >= $2
+           AND ($3::uuid IS NULL OR s.branch_id = $3::uuid)`,
+        [tenantId, todayStart, branchId || null]
+      ),
 
-    // 8. Total Expenses (All Time, excluding salary)
-    let totalExpensesQuery = `
-      SELECT COALESCE(SUM(e.amount), 0) as total 
-      FROM expenses e
-      JOIN branches b ON e.branch_id = b.id
-      WHERE b.tenant_id = $1 AND e.category != 'salary'
-    `;
-    const totalExpensesParams: any[] = [tenantId];
-    if (branchId) {
-      totalExpensesQuery += ` AND e.branch_id = $2`;
-      totalExpensesParams.push(branchId);
-    }
-    const totalExpensesRes = await query(totalExpensesQuery, totalExpensesParams);
-    const totalExpenses = parseFloat(totalExpensesRes.rows[0]?.total || '0');
+      // 7. Seat Distribution Breakdown
+      query(
+        `SELECT se.status, COUNT(*)::int as count 
+         FROM seats se 
+         JOIN rooms r ON se.room_id = r.id 
+         JOIN floors f ON r.floor_id = f.id 
+         JOIN branches b ON f.branch_id = b.id
+         WHERE b.tenant_id = $1 AND ($2::uuid IS NULL OR b.id = $2::uuid)
+         GROUP BY se.status`,
+        [tenantId, branchId || null]
+      ),
 
-    // 9.5 Total Payroll (Salary Paid)
-    let totalPayrollQuery = `
-      SELECT COALESCE(SUM(p.net_salary), 0) as total
-      FROM payslips p
-      JOIN users u ON p.employee_id = u.id
-      LEFT JOIN branches b ON u.branch_id = b.id
-      WHERE u.tenant_id = $1 AND p.status = 'paid'
-    `;
-    const totalPayrollParams: any[] = [tenantId];
-    if (branchId) {
-      totalPayrollQuery += ` AND u.branch_id = $2`;
-      totalPayrollParams.push(branchId);
-    }
-    const totalPayrollRes = await query(totalPayrollQuery, totalPayrollParams);
-    const totalPayroll = parseFloat(totalPayrollRes.rows[0]?.total || '0');
+      // 8. Category Expense Breakdown for Selected Period
+      query(
+        `SELECT e.category, COALESCE(SUM(e.amount), 0) as total 
+         FROM expenses e 
+         JOIN branches b ON e.branch_id = b.id
+         WHERE b.tenant_id = $1 AND e.category != 'salary' AND e.expense_date >= $2::date AND e.expense_date <= $3::date
+           AND ($4::uuid IS NULL OR e.branch_id = $4::uuid) 
+         GROUP BY e.category`,
+        [tenantId, range.startDate, range.endDate, branchId || null]
+      ),
 
-    // 9. Net Profit (Revenue - Payroll - Other Expenses)
-    const netProfit = totalRevenue - totalPayroll - totalExpenses;
+      // 9. Recent Activity Logs (Union of payments, attendance, payroll)
+      query(
+        `(
+          SELECT 'Check-In' as action, s.name || ' checked into seat ' || COALESCE(se.seat_number, 'N/A') || ' (' || COALESCE(sh.name, 'N/A') || ')' as detail, a.check_in_time as event_time
+          FROM attendance_sessions a
+          JOIN students s ON a.student_id = s.id
+          LEFT JOIN seats se ON s.assigned_seat_id = se.id
+          LEFT JOIN shifts sh ON s.assigned_shift_id = sh.id
+          JOIN branches b ON s.branch_id = b.id
+          WHERE b.tenant_id = $1 AND ($2::uuid IS NULL OR s.branch_id = $2::uuid)
+        )
+        UNION ALL
+        (
+          SELECT 'Fee Collected' as action, 'Collected ₹' || p.amount || ' from ' || s.name || ' for ' || pl.name as detail, p.payment_date as event_time
+          FROM payments p
+          JOIN student_subscriptions ss ON p.subscription_id = ss.id
+          JOIN students s ON ss.student_id = s.id
+          JOIN plans pl ON ss.plan_id = pl.id
+          JOIN branches b ON s.branch_id = b.id
+          WHERE b.tenant_id = $1 AND ($2::uuid IS NULL OR s.branch_id = $2::uuid)
+        )
+        UNION ALL
+        (
+          SELECT 'Salary Paid' as action, 'Paid ₹' || p.net_salary || ' to ' || u.name as detail, p.payment_date as event_time
+          FROM payslips p
+          JOIN users u ON p.employee_id = u.id
+          LEFT JOIN branches b ON u.branch_id = b.id
+          WHERE u.tenant_id = $1 AND p.status = 'paid' AND ($2::uuid IS NULL OR u.branch_id = $2::uuid)
+        )
+        ORDER BY event_time DESC LIMIT 6`,
+        [tenantId, branchId || null]
+      ),
 
-    // 9.6 Monthly Payroll (Paid in current month)
-    let monthlyPayrollQuery = `
-      SELECT COALESCE(SUM(p.net_salary), 0) as total
-      FROM payslips p
-      JOIN users u ON p.employee_id = u.id
-      LEFT JOIN branches b ON u.branch_id = b.id
-      WHERE u.tenant_id = $1 AND p.status = 'paid' AND p.payment_date >= DATE_TRUNC('month', CURRENT_DATE)
-    `;
-    const monthlyPayrollParams: any[] = [tenantId];
-    if (branchId) {
-      monthlyPayrollQuery += ` AND u.branch_id = $2`;
-      monthlyPayrollParams.push(branchId);
-    }
-    const monthlyPayrollRes = await query(monthlyPayrollQuery, monthlyPayrollParams);
-    const monthlyPayrollVal = parseFloat(monthlyPayrollRes.rows[0]?.total || '0');
+      // 10. Recent Salary Payments
+      query(
+        `SELECT p.id, u.name as employee_name, p.month_year, p.net_salary, p.payment_mode, p.payment_date
+         FROM payslips p 
+         JOIN users u ON p.employee_id = u.id 
+         LEFT JOIN branches b ON u.branch_id = b.id
+         WHERE u.tenant_id = $1 AND p.status = 'paid' AND ($2::uuid IS NULL OR u.branch_id = $2::uuid)
+         ORDER BY p.payment_date DESC LIMIT 5`,
+        [tenantId, branchId || null]
+      ),
 
-    // 9.7 Monthly Expenses (Logged in current month, excluding salary)
-    let monthlyExpensesQuery = `
-      SELECT COALESCE(SUM(e.amount), 0) as total
-      FROM expenses e
-      JOIN branches b ON e.branch_id = b.id
-      WHERE b.tenant_id = $1 AND e.category != 'salary' AND e.expense_date >= DATE_TRUNC('month', CURRENT_DATE)
-    `;
-    const monthlyExpensesParams: any[] = [tenantId];
-    if (branchId) {
-      monthlyExpensesQuery += ` AND e.branch_id = $2`;
-      monthlyExpensesParams.push(branchId);
-    }
-    const monthlyExpensesRes = await query(monthlyExpensesQuery, monthlyExpensesParams);
-    const monthlyExpensesVal = parseFloat(monthlyExpensesRes.rows[0]?.total || '0');
+      // 11. Recent Fee Collections
+      query(
+        `SELECT p.id, s.name as student_name, pl.name as plan_name, p.amount, p.payment_mode, p.payment_date
+         FROM payments p
+         JOIN student_subscriptions ss ON p.subscription_id = ss.id
+         JOIN students s ON ss.student_id = s.id
+         JOIN plans pl ON ss.plan_id = pl.id
+         JOIN branches b ON s.branch_id = b.id
+         WHERE b.tenant_id = $1 AND p.payment_status = 'completed' AND ($2::uuid IS NULL OR s.branch_id = $2::uuid)
+         ORDER BY p.payment_date DESC LIMIT 5`,
+        [tenantId, branchId || null]
+      )
+    ]);
 
-    // 9.8 Monthly Net Profit (Revenue - Payroll - Other Expenses)
-    const monthlyNetProfit = monthlyRevenueVal - monthlyPayrollVal - monthlyExpensesVal;
+    // -------------------------------------------------------------
+    // Metric Calculations
+    // -------------------------------------------------------------
+    const coreCounts = coreCountsRes.rows[0] || {};
+    const totalBranches = parseInt(coreCounts.total_branches || '0', 10);
+    const activeStudentsCount = parseInt(coreCounts.active_students || '0', 10);
+    const totalStudents = parseInt(coreCounts.total_students || '0', 10);
+    const expiredStudentsCount = parseInt(coreCounts.expired_students || '0', 10);
+    const totalEmployees = parseInt(coreCounts.total_employees || '0', 10);
 
-    // 10. Seat Occupancy & Available Seats
-    let seatOccupancyQuery = `
-      SELECT 
-        COUNT(*) as total_seats,
-        COUNT(CASE WHEN se.status = 'occupied' THEN 1 END) as occupied_seats,
-        COUNT(CASE WHEN se.status = 'available' THEN 1 END) as available_seats
-      FROM seats se
-      JOIN rooms r ON se.room_id = r.id
-      JOIN floors f ON r.floor_id = f.id
-      JOIN branches b ON f.branch_id = b.id
-      WHERE b.tenant_id = $1
-    `;
-    const seatOccupancyParams: any[] = [tenantId];
-    if (branchId) {
-      seatOccupancyQuery += ` AND b.id = $2`;
-      seatOccupancyParams.push(branchId);
-    }
-    const seatOccupancyRes = await query(seatOccupancyQuery, seatOccupancyParams);
-    const totalSeats = parseInt(seatOccupancyRes.rows[0]?.total_seats || '0', 10);
-    const occupiedSeats = parseInt(seatOccupancyRes.rows[0]?.occupied_seats || '0', 10);
-    const availableSeats = parseInt(seatOccupancyRes.rows[0]?.available_seats || '0', 10);
+    const totalSeats = parseInt(coreCounts.total_seats || '0', 10);
+    const occupiedSeats = parseInt(coreCounts.occupied_seats || '0', 10);
+    const availableSeats = parseInt(coreCounts.available_seats || '0', 10);
     const seatOccupancyPercent = totalSeats > 0 ? Math.round((occupiedSeats / totalSeats) * 100) : 0;
 
-    // 11. Today's Collection
-    let todayCollectionQuery = `
-      SELECT COALESCE(SUM(p.amount), 0) as total 
-      FROM payments p
-      JOIN student_subscriptions ss ON p.subscription_id = ss.id
-      JOIN students s ON ss.student_id = s.id
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND p.payment_status = 'completed' AND p.payment_date >= CURRENT_DATE
-    `;
-    const todayCollectionParams: any[] = [tenantId];
-    if (branchId) {
-      todayCollectionQuery += ` AND s.branch_id = $2`;
-      todayCollectionParams.push(branchId);
-    }
-    const todayCollectionRes = await query(todayCollectionQuery, todayCollectionParams);
-    const todayCollection = parseFloat(todayCollectionRes.rows[0]?.total || '0');
+    const paySummary = paymentsSummaryRes.rows[0] || {};
+    const expSummary = expensesSummaryRes.rows[0] || {};
+    const payrSummary = payrollSummaryRes.rows[0] || {};
+    const subSummary = subsSummaryRes.rows[0] || {};
 
-    // 12. Pending Collections (Dues from active subscriptions)
-    let pendingCollectionsQuery = `
-      SELECT COALESCE(SUM(ss.due_amount), 0) as total 
-      FROM student_subscriptions ss
-      JOIN students s ON ss.student_id = s.id
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND ss.status = 'active'
-    `;
-    const pendingCollectionsParams: any[] = [tenantId];
-    if (branchId) {
-      pendingCollectionsQuery += ` AND s.branch_id = $2`;
-      pendingCollectionsParams.push(branchId);
-    }
-    const pendingCollectionsRes = await query(pendingCollectionsQuery, pendingCollectionsParams);
-    const pendingCollectionsVal = parseFloat(pendingCollectionsRes.rows[0]?.total || '0');
+    // Period-dependent financial figures
+    const periodCollection = parseFloat(paySummary.period_collection || '0');
+    const prevCollection = parseFloat(paySummary.prev_collection || '0');
+    const periodExpenses = parseFloat(expSummary.period_expenses || '0');
+    const prevExpenses = parseFloat(expSummary.prev_expenses || '0');
+    const periodPayroll = parseFloat(payrSummary.period_payroll || '0');
+    const prevPayroll = parseFloat(payrSummary.prev_payroll || '0');
+    const periodNetProfit = periodCollection - periodExpenses - periodPayroll;
+    const prevNetProfit = prevCollection - prevExpenses - prevPayroll;
 
-    // 13. Seat Distribution (Pie chart)
-    let seatDistributionQuery = `
-      SELECT se.status, COUNT(*) as count
-      FROM seats se
-      JOIN rooms r ON se.room_id = r.id
-      JOIN floors f ON r.floor_id = f.id
-      JOIN branches b ON f.branch_id = b.id
-      WHERE b.tenant_id = $1
-    `;
-    const seatDistributionParams: any[] = [tenantId];
-    if (branchId) {
-      seatDistributionQuery += ` AND b.id = $2`;
-      seatDistributionParams.push(branchId);
-    }
-    seatDistributionQuery += ` GROUP BY se.status`;
-    const seatDistributionRes = await query(seatDistributionQuery, seatDistributionParams);
-    
-    const distributionMap: { [key: string]: number } = {
-      available: 0,
-      occupied: 0,
-      reserved: 0,
-      maintenance: 0
+    // Lifetime figures
+    const todayCollection = parseFloat(paySummary.today_collection || '0');
+    const allTimeRevenue = parseFloat(paySummary.all_time_revenue || '0');
+    const allTimeExpenses = parseFloat(expSummary.all_time_expenses || '0');
+    const allTimePayroll = parseFloat(payrSummary.all_time_payroll || '0');
+    const allTimeNetProfit = allTimeRevenue - allTimeExpenses - allTimePayroll;
+    const pendingCollectionsVal = parseFloat(subSummary.pending_collections || '0');
+
+    // Growth Percentage Calculator
+    const calcGrowth = (curr: number, prev: number) => {
+      if (prev === 0) return curr > 0 ? '+100%' : '+0%';
+      const pct = Math.round(((curr - prev) / prev) * 100);
+      return `${pct >= 0 ? '+' : ''}${pct}%`;
     };
-    seatDistributionRes.rows.forEach((row: any) => {
-      distributionMap[row.status] = parseInt(row.count || '0', 10);
-    });
-    const seatDistributionData = [
-      { name: 'Available', value: distributionMap.available },
-      { name: 'Occupied', value: distributionMap.occupied },
-      { name: 'Reserved', value: distributionMap.reserved },
-      { name: 'Maintenance', value: distributionMap.maintenance }
-    ];
 
-    // 14. Financial Graph Data (Last 6 Months)
-    const monthsList: string[] = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date();
-      d.setMonth(d.getMonth() - i);
-      monthsList.push(d.toLocaleString('default', { month: 'short' }));
-    }
+    const collectionsGrowth = calcGrowth(periodCollection, prevCollection);
+    const expensesGrowth = calcGrowth(periodExpenses, prevExpenses);
+    const netProfitGrowth = calcGrowth(periodNetProfit, prevNetProfit);
 
-    // Revenue by month
-    let revByMonthQuery = `
-      SELECT TO_CHAR(p.payment_date, 'Mon') as month, SUM(p.amount) as revenue
-      FROM payments p
-      JOIN student_subscriptions ss ON p.subscription_id = ss.id
-      JOIN students s ON ss.student_id = s.id
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND p.payment_status = 'completed' AND p.payment_date >= CURRENT_DATE - INTERVAL '6 months'
-    `;
-    const revByMonthParams: any[] = [tenantId];
-    if (branchId) {
-      revByMonthQuery += ` AND s.branch_id = $2`;
-      revByMonthParams.push(branchId);
-    }
-    revByMonthQuery += ` GROUP BY TO_CHAR(p.payment_date, 'Mon'), DATE_TRUNC('month', p.payment_date) ORDER BY DATE_TRUNC('month', p.payment_date)`;
-    const revByMonthRes = await query(revByMonthQuery, revByMonthParams);
+    // -------------------------------------------------------------
+    // Dynamic Chart Data Generation (Financial Graph)
+    // -------------------------------------------------------------
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const daysSpan = Math.max(1, Math.round((range.end.getTime() - range.start.getTime()) / (24 * 60 * 60 * 1000)));
 
-    // Expenses by month (excluding salary)
-    let expByMonthQuery = `
-      SELECT TO_CHAR(e.expense_date, 'Mon') as month, SUM(e.amount) as expenses
-      FROM expenses e
-      JOIN branches b ON e.branch_id = b.id
-      WHERE b.tenant_id = $1 AND e.category != 'salary' AND e.expense_date >= CURRENT_DATE - INTERVAL '6 months'
-    `;
-    const expByMonthParams: any[] = [tenantId];
-    if (branchId) {
-      expByMonthQuery += ` AND e.branch_id = $2`;
-      expByMonthParams.push(branchId);
-    }
-    expByMonthQuery += ` GROUP BY TO_CHAR(e.expense_date, 'Mon'), DATE_TRUNC('month', e.expense_date) ORDER BY DATE_TRUNC('month', e.expense_date)`;
-    const expByMonthRes = await query(expByMonthQuery, expByMonthParams);
+    let financialData: Array<{ name: string; Revenue: number; Expenses: number; Payroll: number; Profit: number }> = [];
 
-    // Payroll by month (Last 6 Months)
-    let payByMonthQuery = `
-      SELECT TO_CHAR(p.payment_date, 'Mon') as month, SUM(p.net_salary) as payroll
-      FROM payslips p
-      JOIN users u ON p.employee_id = u.id
-      LEFT JOIN branches b ON u.branch_id = b.id
-      WHERE u.tenant_id = $1 AND p.status = 'paid' AND p.payment_date >= CURRENT_DATE - INTERVAL '6 months'
-    `;
-    const payByMonthParams: any[] = [tenantId];
-    if (branchId) {
-      payByMonthQuery += ` AND u.branch_id = $2`;
-      payByMonthParams.push(branchId);
-    }
-    payByMonthQuery += ` GROUP BY TO_CHAR(p.payment_date, 'Mon'), DATE_TRUNC('month', p.payment_date) ORDER BY DATE_TRUNC('month', p.payment_date)`;
-    const payByMonthRes = await query(payByMonthQuery, payByMonthParams);
+    if (daysSpan <= 7) {
+      // 7-Day breakdown: Day-by-day points
+      const daysCount = Math.max(1, Math.min(daysSpan, 7));
+      const dailyBuckets: Array<{ label: string; dayKey: string; rev: number }> = [];
+      const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-    // Map month names to revenue, expenses, payroll and profit
-    const financialData = monthsList.map(month => {
-      const revRow = revByMonthRes.rows.find((r: any) => r.month === month);
-      const expRow = expByMonthRes.rows.find((e: any) => e.month === month);
-      const payRow = payByMonthRes.rows.find((p: any) => p.month === month);
-      
-      const revenue = parseFloat(revRow?.revenue || '0');
-      const expenses = parseFloat(expRow?.expenses || '0');
-      const payroll = parseFloat(payRow?.payroll || '0');
-      const profit = revenue - expenses - payroll;
-
-      return {
-        name: month,
-        Revenue: revenue,
-        Expenses: expenses,
-        Payroll: payroll,
-        Profit: profit
-      };
-    });
-
-    // 14.5 Student Growth Graph Data (Last 6 Months)
-    const studentGrowthData = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date();
-      d.setMonth(d.getMonth() - i + 1);
-      d.setDate(0); // 0th day of next month is the last day of target month
-      d.setHours(23, 59, 59, 999);
-      
-      const monthLabel = d.toLocaleString('default', { month: 'short' });
-      
-      let growthQuery = `
-        SELECT COUNT(*) as count
-        FROM students s
-        JOIN branches b ON s.branch_id = b.id
-        WHERE b.tenant_id = $1 AND s.admission_date <= $2
-      `;
-      const growthParams: any[] = [tenantId, d];
-      if (branchId) {
-        growthQuery += ` AND s.branch_id = $3`;
-        growthParams.push(branchId);
+      for (let i = daysCount - 1; i >= 0; i--) {
+        const dObj = new Date(range.end.getTime() + istOffsetMs);
+        dObj.setUTCDate(dObj.getUTCDate() - i);
+        const yVal = dObj.getUTCFullYear();
+        const mVal = dObj.getUTCMonth();
+        const dVal = dObj.getUTCDate();
+        const dayKey = `${yVal}-${String(mVal + 1).padStart(2, '0')}-${String(dVal).padStart(2, '0')}`;
+        const label = `${dayNames[dObj.getUTCDay()]} ${dVal}`;
+        dailyBuckets.push({ label, dayKey, rev: 0 });
       }
-      const growthRes = await query(growthQuery, growthParams);
-      const studentCount = parseInt(growthRes.rows[0]?.count || '0', 10);
-      
-      studentGrowthData.push({
-        name: monthLabel,
-        Students: studentCount
+
+      const dailyRevRes = await query(
+        `SELECT TO_CHAR(p.payment_date AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') as day_key,
+                COALESCE(SUM(p.amount), 0) as total
+         FROM payments p
+         JOIN student_subscriptions ss ON p.subscription_id = ss.id
+         JOIN students s ON ss.student_id = s.id
+         JOIN branches b ON s.branch_id = b.id
+         WHERE b.tenant_id = $1 AND p.payment_status = 'completed' AND p.payment_date >= $2 AND p.payment_date <= $3
+         ${branchId ? 'AND s.branch_id = $4' : ''}
+         GROUP BY day_key`,
+        branchId ? [tenantId, range.start, range.end, branchId] : [tenantId, range.start, range.end]
+      );
+
+      dailyRevRes.rows.forEach((r: any) => {
+        const bucket = dailyBuckets.find(b => b.dayKey === r.day_key);
+        if (bucket) bucket.rev = parseFloat(r.total || '0');
+      });
+
+      financialData = dailyBuckets.map(b => ({
+        name: b.label,
+        Revenue: b.rev,
+        Expenses: 0,
+        Payroll: 0,
+        Profit: b.rev
+      }));
+    } else if (daysSpan <= 35) {
+      // ~30 Days: 6 evenly spaced time interval buckets
+      const bucketCount = 6;
+      const stepMs = (range.end.getTime() - range.start.getTime()) / bucketCount;
+      const buckets: Array<{ label: string; start: Date; end: Date; rev: number }> = [];
+
+      for (let i = 0; i < bucketCount; i++) {
+        const bStart = new Date(range.start.getTime() + i * stepMs);
+        const bEnd = new Date(Math.min(range.end.getTime(), range.start.getTime() + (i + 1) * stepMs - 1));
+        const sIst = new Date(bStart.getTime() + istOffsetMs);
+        const eIst = new Date(bEnd.getTime() + istOffsetMs);
+        const label = `${months[sIst.getUTCMonth()]} ${sIst.getUTCDate()}`;
+        buckets.push({ label, start: bStart, end: bEnd, rev: 0 });
+      }
+
+      const periodPaymentsRes = await query(
+        `SELECT p.payment_date, p.amount
+         FROM payments p
+         JOIN student_subscriptions ss ON p.subscription_id = ss.id
+         JOIN students s ON ss.student_id = s.id
+         JOIN branches b ON s.branch_id = b.id
+         WHERE b.tenant_id = $1 AND p.payment_status = 'completed' AND p.payment_date >= $2 AND p.payment_date <= $3
+         ${branchId ? 'AND s.branch_id = $4' : ''}`,
+        branchId ? [tenantId, range.start, range.end, branchId] : [tenantId, range.start, range.end]
+      );
+
+      periodPaymentsRes.rows.forEach((r: any) => {
+        const pDate = new Date(r.payment_date);
+        const amt = parseFloat(r.amount || '0');
+        const b = buckets.find(bkt => pDate >= bkt.start && pDate <= bkt.end);
+        if (b) b.rev += amt;
+      });
+
+      financialData = buckets.map(b => ({
+        name: b.label,
+        Revenue: b.rev,
+        Expenses: 0,
+        Payroll: 0,
+        Profit: b.rev
+      }));
+    } else {
+      // Monthly points for longer ranges
+      const monthsBack = Math.min(12, Math.max(3, Math.ceil(daysSpan / 30)));
+      const monthsList: Array<{ label: string; monthKey: string }> = [];
+
+      for (let i = monthsBack - 1; i >= 0; i--) {
+        const curM = new Date(range.end.getTime() + istOffsetMs);
+        curM.setUTCMonth(curM.getUTCMonth() - i);
+        const label = months[curM.getUTCMonth()];
+        const monthKey = `${curM.getUTCFullYear()}-${String(curM.getUTCMonth() + 1).padStart(2, '0')}`;
+        monthsList.push({ label, monthKey });
+      }
+
+      const revByMonthRes = await query(
+        `SELECT TO_CHAR(p.payment_date AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM') as month_key,
+                COALESCE(SUM(p.amount), 0) as revenue
+         FROM payments p
+         JOIN student_subscriptions ss ON p.subscription_id = ss.id
+         JOIN students s ON ss.student_id = s.id
+         JOIN branches b ON s.branch_id = b.id
+         WHERE b.tenant_id = $1 AND p.payment_status = 'completed' AND p.payment_date >= $2 AND p.payment_date <= $3
+         ${branchId ? 'AND s.branch_id = $4' : ''}
+         GROUP BY month_key`,
+        branchId ? [tenantId, range.start, range.end, branchId] : [tenantId, range.start, range.end]
+      );
+
+      financialData = monthsList.map(m => {
+        const revRow = revByMonthRes.rows.find((r: any) => r.month_key === m.monthKey);
+        const revenue = parseFloat(revRow?.revenue || '0');
+        return {
+          name: m.label,
+          Revenue: revenue,
+          Expenses: 0,
+          Payroll: 0,
+          Profit: revenue
+        };
       });
     }
 
-    // Category Expense Breakdown (Current Month, excluding salary)
-    let catExpensesQuery = `
-      SELECT e.category, COALESCE(SUM(e.amount), 0) as total
-      FROM expenses e
-      JOIN branches b ON e.branch_id = b.id
-      WHERE b.tenant_id = $1 AND e.category != 'salary' AND e.expense_date >= DATE_TRUNC('month', CURRENT_DATE)
-    `;
-    const catExpensesParams: any[] = [tenantId];
-    if (branchId) {
-      catExpensesQuery += ` AND e.branch_id = $2`;
-      catExpensesParams.push(branchId);
+    // -------------------------------------------------------------
+    // Student Growth Graph Data (Historical Admission Trend - Single Query)
+    // -------------------------------------------------------------
+    const targetMonths: Array<{ label: string; date: Date }> = [];
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date();
+      d.setMonth(d.getMonth() - i + 1);
+      d.setDate(0);
+      d.setHours(23, 59, 59, 999);
+      const monthLabel = d.toLocaleString('default', { month: 'short' });
+      targetMonths.push({ label: monthLabel, date: d });
     }
-    catExpensesQuery += ` GROUP BY e.category`;
-    const catExpensesRes = await query(catExpensesQuery, catExpensesParams);
 
+    const growthRes = await query(
+      `SELECT 
+         COUNT(CASE WHEN s.admission_date <= $2 THEN 1 END)::int as m0,
+         COUNT(CASE WHEN s.admission_date <= $3 THEN 1 END)::int as m1,
+         COUNT(CASE WHEN s.admission_date <= $4 THEN 1 END)::int as m2,
+         COUNT(CASE WHEN s.admission_date <= $5 THEN 1 END)::int as m3,
+         COUNT(CASE WHEN s.admission_date <= $6 THEN 1 END)::int as m4,
+         COUNT(CASE WHEN s.admission_date <= $7 THEN 1 END)::int as m5
+       FROM students s
+       JOIN branches b ON s.branch_id = b.id
+       WHERE b.tenant_id = $1 AND ($8::uuid IS NULL OR s.branch_id = $8::uuid)`,
+      [
+        tenantId,
+        targetMonths[0].date,
+        targetMonths[1].date,
+        targetMonths[2].date,
+        targetMonths[3].date,
+        targetMonths[4].date,
+        targetMonths[5].date,
+        branchId || null
+      ]
+    );
+
+    const growthRow = growthRes.rows[0] || {};
+    const studentGrowthData = targetMonths.map((m, idx) => ({
+      name: m.label,
+      Students: parseInt(growthRow[`m${idx}`] || '0', 10)
+    }));
+
+    // -------------------------------------------------------------
+    // Category Expense Breakdown for Selected Period
+    // -------------------------------------------------------------
     const breakdownMap: { [key: string]: number } = {
-      Payroll: monthlyPayrollVal,
+      Payroll: periodPayroll,
       Electricity: 0,
       Internet: 0,
       Maintenance: 0,
@@ -1994,81 +2490,101 @@ export const getDashboardStats = async (req: Request, res: Response) => {
       amount: breakdownMap[key]
     }));
 
-    // Recent Salary Payments (Last 5)
-    let recentSalariesQuery = `
-      SELECT p.id, u.name as employee_name, p.month_year, p.net_salary, p.payment_mode, p.payment_date
-      FROM payslips p
-      JOIN users u ON p.employee_id = u.id
-      LEFT JOIN branches b ON u.branch_id = b.id
-      WHERE u.tenant_id = $1 AND p.status = 'paid'
-    `;
-    const recentSalariesParams: any[] = [tenantId];
-    if (branchId) {
-      recentSalariesQuery += ` AND u.branch_id = $2`;
-      recentSalariesParams.push(branchId);
-    }
-    recentSalariesQuery += ` ORDER BY p.payment_date DESC LIMIT 5`;
-    const recentSalariesRes = await query(recentSalariesQuery, recentSalariesParams);
-    const recentSalaryPayments = recentSalariesRes.rows.map((row: any) => ({
-      id: row.id,
-      employeeName: row.employee_name,
-      monthYear: row.month_year,
-      netSalary: parseFloat(row.net_salary || '0'),
-      paymentMode: row.payment_mode,
-      paymentDate: row.payment_date
-    }));
+    // -------------------------------------------------------------
+    // Cross-Branch Comparison Data (Optimized Pre-Aggregated CTEs)
+    // -------------------------------------------------------------
+    const comparisonRes = await query(
+      `WITH branch_student_counts AS (
+         SELECT branch_id, COUNT(*)::int as active_students_count
+         FROM students
+         WHERE status = 'active'
+         GROUP BY branch_id
+       ),
+       branch_revenue AS (
+         SELECT s.branch_id, COALESCE(SUM(p.amount), 0) as period_revenue
+         FROM payments p
+         JOIN student_subscriptions ss ON p.subscription_id = ss.id
+         JOIN students s ON ss.student_id = s.id
+         WHERE p.payment_status = 'completed' AND p.payment_date >= $2 AND p.payment_date <= $3
+         GROUP BY s.branch_id
+       ),
+       branch_seat_counts AS (
+         SELECT f.branch_id, 
+                COUNT(se.id)::int as total_seats,
+                COUNT(CASE WHEN se.status = 'occupied' THEN 1 END)::int as occupied_seats
+         FROM seats se
+         JOIN rooms r ON se.room_id = r.id
+         JOIN floors f ON r.floor_id = f.id
+         GROUP BY f.branch_id
+       ),
+       branch_dues AS (
+         SELECT s.branch_id, COALESCE(SUM(ss.due_amount), 0) as pending_collections
+         FROM student_subscriptions ss
+         JOIN students s ON ss.student_id = s.id
+         WHERE ss.status = 'active'
+         GROUP BY s.branch_id
+       )
+       SELECT 
+         b.id,
+         b.name,
+         COALESCE(bsc.active_students_count, 0) as active_students_count,
+         COALESCE(br.period_revenue, 0) as period_revenue,
+         COALESCE(bse.total_seats, 0) as total_seats,
+         COALESCE(bse.occupied_seats, 0) as occupied_seats,
+         COALESCE(bd.pending_collections, 0) as pending_collections
+       FROM branches b
+       LEFT JOIN branch_student_counts bsc ON bsc.branch_id = b.id
+       LEFT JOIN branch_revenue br ON br.branch_id = b.id
+       LEFT JOIN branch_seat_counts bse ON bse.branch_id = b.id
+       LEFT JOIN branch_dues bd ON bd.branch_id = b.id
+       WHERE b.tenant_id = $1 AND ($4::uuid IS NULL OR b.id = $4::uuid)
+       ORDER BY b.name ASC`,
+      [tenantId, range.start, range.end, branchId || null]
+    );
 
-    // Recent Fee Collections (Last 5)
-    let recentFeesQuery = `
-      SELECT p.id, s.name as student_name, pl.name as plan_name, p.amount, p.payment_mode, p.payment_date
-      FROM payments p
-      JOIN student_subscriptions ss ON p.subscription_id = ss.id
-      JOIN students s ON ss.student_id = s.id
-      JOIN plans pl ON ss.plan_id = pl.id
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND p.payment_status = 'completed'
-    `;
-    const recentFeesParams: any[] = [tenantId];
-    if (branchId) {
-      recentFeesQuery += ` AND s.branch_id = $2`;
-      recentFeesParams.push(branchId);
-    }
-    recentFeesQuery += ` ORDER BY p.payment_date DESC LIMIT 5`;
-    const recentFeesRes = await query(recentFeesQuery, recentFeesParams);
-    const recentFeeCollections = recentFeesRes.rows.map((row: any) => ({
-      id: row.id,
-      studentName: row.student_name,
-      planName: row.plan_name,
-      amount: parseFloat(row.amount || '0'),
-      paymentMode: row.payment_mode,
-      paymentDate: row.payment_date
-    }));
+    const branchComparisonData = comparisonRes.rows.map((row: any) => {
+      const tSeats = parseInt(row.total_seats || '0', 10);
+      const oSeats = parseInt(row.occupied_seats || '0', 10);
+      const occupancyPercent = tSeats > 0 ? Math.round((oSeats / tSeats) * 100) : 0;
+      return {
+        id: row.id,
+        name: row.name,
+        activeStudentsCount: parseInt(row.active_students_count || '0', 10),
+        monthlyRevenue: parseFloat(row.period_revenue || '0'),
+        periodRevenue: parseFloat(row.period_revenue || '0'),
+        totalSeats: tSeats,
+        occupiedSeats: oSeats,
+        occupancyPercent,
+        pendingCollections: parseFloat(row.pending_collections || '0')
+      };
+    });
 
-    // 15. Expiry warnings (Subscriptions ending soon - 7 days)
-    let expiryQuery = `
-      SELECT ss.id, s.name, se.seat_number, ss.end_date,
-             (ss.end_date - CURRENT_DATE) as days_left
-      FROM student_subscriptions ss
-      JOIN students s ON ss.student_id = s.id
-      LEFT JOIN seats se ON s.assigned_seat_id = se.id
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND ss.status = 'active' AND ss.end_date <= CURRENT_DATE + INTERVAL '7 days'
-    `;
-    const expiryParams: any[] = [tenantId];
-    if (branchId) {
-      expiryQuery += ` AND s.branch_id = $2`;
-      expiryParams.push(branchId);
-    }
-    expiryQuery += ` ORDER BY ss.end_date ASC LIMIT 5`;
-    const expiryRes = await query(expiryQuery, expiryParams);
-    
+    // Seat Distribution Mapping
+    const distributionMap: { [key: string]: number } = { available: 0, occupied: 0, reserved: 0, maintenance: 0 };
+    seatDistributionRes.rows.forEach((row: any) => {
+      distributionMap[row.status] = parseInt(row.count || '0', 10);
+    });
+    const seatDistributionData = [
+      { name: 'Available', value: distributionMap.available },
+      { name: 'Occupied', value: distributionMap.occupied },
+      { name: 'Reserved', value: distributionMap.reserved },
+      { name: 'Maintenance', value: distributionMap.maintenance }
+    ];
+
+    // Expiry Warnings
+    const expiryRes = await query(
+      `SELECT ss.id, s.name, se.seat_number, ss.end_date, (ss.end_date - CURRENT_DATE) as days_left
+       FROM student_subscriptions ss JOIN students s ON ss.student_id = s.id LEFT JOIN seats se ON s.assigned_seat_id = se.id JOIN branches b ON s.branch_id = b.id
+       WHERE b.tenant_id = $1 AND ss.status = 'active' AND ss.end_date <= CURRENT_DATE + INTERVAL '7 days' ${branchId ? 'AND s.branch_id = $2' : ''}
+       ORDER BY ss.end_date ASC LIMIT 5`,
+      branchId ? [tenantId, branchId] : [tenantId]
+    );
     const expiryWarnings = expiryRes.rows.map((row: any) => {
       const daysLeft = parseInt(row.days_left || '0', 10);
       let expiryText = '';
       if (daysLeft === 0) expiryText = 'Expires Today';
       else if (daysLeft < 0) expiryText = 'Expired';
       else expiryText = `Expires in ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'}`;
-
       return {
         id: row.id,
         name: row.name,
@@ -2077,60 +2593,6 @@ export const getDashboardStats = async (req: Request, res: Response) => {
         status: daysLeft <= 1 ? 'critical' : 'warning'
       };
     });
-
-    // 16. Pending renewals count (next 7 days count)
-    let pendingRenewalsQuery = `
-      SELECT COUNT(*) as count
-      FROM student_subscriptions ss
-      JOIN students s ON ss.student_id = s.id
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND ss.status = 'active' AND ss.end_date <= CURRENT_DATE + INTERVAL '7 days'
-    `;
-    const pendingRenewalsParams: any[] = [tenantId];
-    if (branchId) {
-      pendingRenewalsQuery += ` AND s.branch_id = $2`;
-      pendingRenewalsParams.push(branchId);
-    }
-    const pendingRenewalsRes = await query(pendingRenewalsQuery, pendingRenewalsParams);
-    const pendingRenewalsCount = parseInt(pendingRenewalsRes.rows[0]?.count || '0', 10);
-
-    // 17. Recent Desk Activity (Union of recent payments, attendance logs, and salary payments)
-    let recentLogsQuery = `
-      (
-        SELECT 'Check-In' as action, s.name || ' checked into seat ' || COALESCE(se.seat_number, 'N/A') || ' (' || COALESCE(sh.name, 'N/A') || ')' as detail, a.check_in_time as event_time
-        FROM attendance_sessions a
-        JOIN students s ON a.student_id = s.id
-        LEFT JOIN seats se ON s.assigned_seat_id = se.id
-        LEFT JOIN shifts sh ON s.assigned_shift_id = sh.id
-        JOIN branches b ON s.branch_id = b.id
-        WHERE b.tenant_id = $1
-        ${branchId ? 'AND s.branch_id = $2' : ''}
-      )
-      UNION ALL
-      (
-        SELECT 'Fee Collected' as action, 'Collected ₹' || p.amount || ' from ' || s.name || ' for ' || pl.name as detail, p.payment_date as event_time
-        FROM payments p
-        JOIN student_subscriptions ss ON p.subscription_id = ss.id
-        JOIN students s ON ss.student_id = s.id
-        JOIN plans pl ON ss.plan_id = pl.id
-        JOIN branches b ON s.branch_id = b.id
-        WHERE b.tenant_id = $1
-        ${branchId ? 'AND s.branch_id = $2' : ''}
-      )
-      UNION ALL
-      (
-        SELECT 'Salary Paid' as action, 'Paid ₹' || p.net_salary || ' to ' || u.name as detail, p.payment_date as event_time
-        FROM payslips p
-        JOIN users u ON p.employee_id = u.id
-        LEFT JOIN branches b ON u.branch_id = b.id
-        WHERE u.tenant_id = $1 AND p.status = 'paid'
-        ${branchId ? 'AND u.branch_id = $2' : ''}
-      )
-      ORDER BY event_time DESC
-      LIMIT 6
-    `;
-    const recentLogsParams = branchId ? [tenantId, branchId] : [tenantId];
-    const recentLogsRes = await query(recentLogsQuery, recentLogsParams);
 
     const timeAgo = (dateStr: string) => {
       const seconds = Math.floor((new Date().getTime() - new Date(dateStr).getTime()) / 1000);
@@ -2150,118 +2612,98 @@ export const getDashboardStats = async (req: Request, res: Response) => {
       time: timeAgo(row.event_time)
     }));
 
-    // Today's total check-ins
-    let todayCheckInsQuery = `
-      SELECT COUNT(DISTINCT a.student_id) as count 
-      FROM attendance_sessions a
-      JOIN students s ON a.student_id = s.id
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND a.check_in_time >= CURRENT_DATE
-    `;
-    const todayCheckInsParams: any[] = [tenantId];
-    if (branchId) {
-      todayCheckInsQuery += ` AND s.branch_id = $2`;
-      todayCheckInsParams.push(branchId);
-    }
-    const todayCheckInsRes = await query(todayCheckInsQuery, todayCheckInsParams);
-    const todayCheckInsCount = parseInt(todayCheckInsRes.rows[0]?.count || '0', 10);
+    const recentSalaryPayments = recentSalariesRes.rows.map((row: any) => ({
+      id: row.id,
+      employeeName: row.employee_name,
+      monthYear: row.month_year,
+      netSalary: parseFloat(row.net_salary || '0'),
+      paymentMode: row.payment_mode,
+      paymentDate: row.payment_date
+    }));
 
-    // Currently present students (checked in, check_out is null)
-    let currentlyPresentQuery = `
-      SELECT COUNT(*) as count 
-      FROM attendance_sessions a
-      JOIN students s ON a.student_id = s.id
-      JOIN branches b ON s.branch_id = b.id
-      WHERE b.tenant_id = $1 AND a.check_out_time IS NULL AND a.check_in_time >= CURRENT_DATE
-    `;
-    const currentlyPresentParams: any[] = [tenantId];
-    if (branchId) {
-      currentlyPresentQuery += ` AND s.branch_id = $2`;
-      currentlyPresentParams.push(branchId);
-    }
-    const currentlyPresentRes = await query(currentlyPresentQuery, currentlyPresentParams);
-    const currentlyPresentCount = parseInt(currentlyPresentRes.rows[0]?.count || '0', 10);
+    const recentFeeCollections = recentFeesRes.rows.map((row: any) => ({
+      id: row.id,
+      studentName: row.student_name,
+      planName: row.plan_name,
+      amount: parseFloat(row.amount || '0'),
+      paymentMode: row.payment_mode,
+      paymentDate: row.payment_date
+    }));
 
-    // Cross-Branch Comparison Data (Only computed when branchId is NOT specified)
-    let branchComparisonData: any[] = [];
-    if (!branchId) {
-      const comparisonQuery = `
-        SELECT 
-          b.id,
-          b.name,
-          (SELECT COUNT(*) FROM students s WHERE s.branch_id = b.id AND s.status = 'active') as active_students_count,
-          (SELECT COALESCE(SUM(p.amount), 0) FROM payments p 
-           JOIN student_subscriptions ss ON p.subscription_id = ss.id 
-           JOIN students s ON ss.student_id = s.id 
-           WHERE s.branch_id = b.id AND p.payment_status = 'completed' AND p.payment_date >= DATE_TRUNC('month', CURRENT_DATE)) as monthly_revenue,
-          (SELECT COUNT(*) FROM seats se 
-           JOIN rooms r ON se.room_id = r.id 
-           JOIN floors f ON r.floor_id = f.id 
-           WHERE f.branch_id = b.id) as total_seats,
-          (SELECT COUNT(*) FROM seats se 
-           JOIN rooms r ON se.room_id = r.id 
-           JOIN floors f ON r.floor_id = f.id 
-           WHERE f.branch_id = b.id AND se.status = 'occupied') as occupied_seats,
-          (SELECT COALESCE(SUM(ss.due_amount), 0) FROM student_subscriptions ss 
-           JOIN students s ON ss.student_id = s.id 
-           WHERE s.branch_id = b.id AND ss.status = 'active') as pending_collections
-        FROM branches b
-        WHERE b.tenant_id = $1
-        ORDER BY b.name ASC
-      `;
-      const comparisonRes = await query(comparisonQuery, [tenantId]);
-      branchComparisonData = comparisonRes.rows.map((row: any) => {
-        const tSeats = parseInt(row.total_seats || '0', 10);
-        const oSeats = parseInt(row.occupied_seats || '0', 10);
-        const occupancyPercent = tSeats > 0 ? Math.round((oSeats / tSeats) * 100) : 0;
-        
-        return {
-          id: row.id,
-          name: row.name,
-          activeStudentsCount: parseInt(row.active_students_count || '0', 10),
-          monthlyRevenue: parseFloat(row.monthly_revenue || '0'),
-          totalSeats: tSeats,
-          occupiedSeats: oSeats,
-          occupancyPercent,
-          pendingCollections: parseFloat(row.pending_collections || '0'),
-        };
-      });
-    }
-
+    // Send unified, optimized dashboard payload
     res.status(200).json({
       success: true,
       stats: {
+        // Lifetime / current-state metrics
         totalBranches,
         totalStudents,
         activeStudentsCount,
         expiredStudentsCount,
         totalEmployees,
-        totalRevenue,
-        totalExpenses,
-        netProfit,
-        totalPayroll,
         availableSeats,
         occupiedSeats,
         totalSeats,
         seatOccupancyPercent,
         todayCollection,
-        monthlyRevenueVal,
+        allTimeRevenue,
+        allTimeExpenses,
+        allTimePayroll,
+        allTimeNetProfit,
         pendingCollectionsVal,
         seatDistributionData,
-        financialData,
-        studentGrowthData,
+        todayCheckInsCount: parseInt(attendanceSummaryRes.rows[0]?.today_checkins || '0', 10),
+        currentlyPresentCount: parseInt(attendanceSummaryRes.rows[0]?.currently_present || '0', 10),
+        pendingRenewalsCount: parseInt(subsSummaryRes.rows[0]?.pending_renewals || '0', 10),
         expiryWarnings,
         recentLogs,
-        branchComparisonData,
-        todayCheckInsCount,
-        currentlyPresentCount,
-        pendingRenewalsCount,
-        monthlyPayrollVal,
-        monthlyExpensesVal,
-        monthlyNetProfit,
-        expenseBreakdown,
         recentSalaryPayments,
-        recentFeeCollections
+        recentFeeCollections,
+
+        // Period-dependent metrics
+        periodCollection,
+        periodRevenue: periodCollection,
+        totalRevenue: periodCollection,
+        periodExpenses,
+        totalExpenses: periodExpenses,
+        periodPayroll,
+        totalPayroll: periodPayroll,
+        periodNetProfit,
+        netProfit: periodNetProfit,
+        monthlyRevenueVal: periodCollection,
+        monthlyExpensesVal: periodExpenses,
+        monthlyPayrollVal: periodPayroll,
+        monthlyNetProfit: periodNetProfit,
+        collectionsGrowth,
+        expensesGrowth,
+        netProfitGrowth,
+
+        // Charts & breakdowns
+        financialData,
+        studentGrowthData,
+        expenseBreakdown,
+        branchComparisonData,
+
+        // Summary & Range objects for toolbar & banner
+        range: {
+          preset: range.preset,
+          startDate: range.startDate,
+          endDate: range.endDate,
+          label: range.label,
+          formattedSubtitle: range.formattedSubtitle
+        },
+        summary: {
+          preset: range.preset,
+          startDate: range.startDate,
+          endDate: range.endDate,
+          label: range.label,
+          formattedSubtitle: range.formattedSubtitle,
+          collections: periodCollection,
+          collectionsGrowth,
+          expenses: periodExpenses,
+          expensesGrowth,
+          netProfit: periodNetProfit,
+          netProfitGrowth
+        }
       }
     });
   } catch (err: any) {

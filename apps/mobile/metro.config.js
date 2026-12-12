@@ -15,12 +15,4 @@ config.resolver.nodeModulesPaths = [
   path.resolve(workspaceRoot, 'node_modules'),
 ];
 
-// 3. Extra Node Modules mapping to force single instances of React/React Native
-config.resolver.extraNodeModules = {
-  react: path.resolve(projectRoot, 'node_modules/react'),
-  'react-native': path.resolve(projectRoot, 'node_modules/react-native'),
-  'react-native-safe-area-context': path.resolve(projectRoot, 'node_modules/react-native-safe-area-context'),
-  'react-native-screens': path.resolve(projectRoot, 'node_modules/react-native-screens'),
-};
-
 module.exports = config;

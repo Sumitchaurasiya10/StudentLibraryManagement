@@ -398,7 +398,7 @@ export default function PayrollPage() {
       {/* Top Banner Contextual header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 p-6 rounded-3xl bg-slate-900/20 border border-white/5 backdrop-blur-md">
         <div>
-          <h1 className="text-xl font-bold text-white flex items-center gap-2">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <Coins className="w-6 h-6 text-primary" />
             Payroll & Employee HRMS
           </h1>
@@ -427,7 +427,7 @@ export default function PayrollPage() {
                 setAdvanceForm({ employeeId: '', amount: '', repaymentMonthly: '', remarks: '' });
                 setShowAdvanceModal(true);
               }}
-              className="px-4 py-2 bg-slate-800 border border-white/10 hover:bg-slate-700 text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 bg-white dark:bg-slate-800 border border-purple-200 dark:border-white/10 hover:bg-purple-50 dark:hover:bg-slate-700 text-purple-700 dark:text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
             >
               <TrendingUp className="w-4 h-4 text-emerald-400" />
               <span>Request Advance</span>
@@ -512,7 +512,7 @@ export default function PayrollPage() {
             <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl flex items-center justify-between">
               <div className="space-y-1.5">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Month Salary Budget</span>
-                <h3 className="text-2xl font-extrabold text-white tracking-tight">₹{analytics.currentMonthExpense.toLocaleString('en-IN')}</h3>
+                <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">₹{analytics.currentMonthExpense.toLocaleString('en-IN')}</h3>
               </div>
               <div className="p-3 rounded-2xl bg-white/5 border border-white/10 text-primary">
                 <CalendarRange className="w-5 h-5" />
@@ -521,7 +521,7 @@ export default function PayrollPage() {
             <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl flex items-center justify-between">
               <div className="space-y-1.5">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">All-Time Salary Paid</span>
-                <h3 className="text-2xl font-extrabold text-white tracking-tight">₹{analytics.totalPaid.toLocaleString('en-IN')}</h3>
+                <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">₹{analytics.totalPaid.toLocaleString('en-IN')}</h3>
               </div>
               <div className="p-3 rounded-2xl bg-white/5 border border-white/10 text-emerald-400">
                 <IndianRupee className="w-5 h-5" />
@@ -530,7 +530,7 @@ export default function PayrollPage() {
             <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl flex items-center justify-between">
               <div className="space-y-1.5">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Awaiting Payouts</span>
-                <h3 className="text-2xl font-extrabold text-white tracking-tight">₹{analytics.pendingPaid.toLocaleString('en-IN')}</h3>
+                <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">₹{analytics.pendingPaid.toLocaleString('en-IN')}</h3>
               </div>
               <div className="p-3 rounded-2xl bg-white/5 border border-white/10 text-amber-400">
                 <Clock className="w-5 h-5" />
@@ -539,7 +539,7 @@ export default function PayrollPage() {
             <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl flex items-center justify-between">
               <div className="space-y-1.5">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Active Employees</span>
-                <h3 className="text-2xl font-extrabold text-white tracking-tight">{employees.length}</h3>
+                <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">{employees.length}</h3>
               </div>
               <div className="p-3 rounded-2xl bg-white/5 border border-white/10 text-purple-400">
                 <Users className="w-5 h-5" />
@@ -551,7 +551,7 @@ export default function PayrollPage() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Monthly Trend Chart */}
             <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl">
-              <h3 className="text-sm font-bold text-white mb-4">Monthly Payroll Trends</h3>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-4">Monthly Payroll Trends</h3>
               <div className="h-[250px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={analytics.monthlyTrends}>
@@ -567,7 +567,7 @@ export default function PayrollPage() {
 
             {/* Employee Cost Analysis */}
             <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl">
-              <h3 className="text-sm font-bold text-white mb-4">Top Cumulative Employee Payroll</h3>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-4">Top Cumulative Employee Payroll</h3>
               <div className="h-[250px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={analytics.employeeCost}>
@@ -587,7 +587,7 @@ export default function PayrollPage() {
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Branch table comparison list */}
               <div className="lg:col-span-2 p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl overflow-x-auto">
-                <h3 className="text-sm font-bold text-white mb-4">Branch-wise Cost Comparison</h3>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-4">Branch-wise Cost Comparison</h3>
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-white/5 text-slate-400 font-semibold uppercase tracking-wider">
@@ -599,7 +599,7 @@ export default function PayrollPage() {
                   <tbody className="divide-y divide-white/5 text-slate-300">
                     {analytics.branchComparison.map((b: any) => (
                       <tr key={b.branch} className="hover:bg-white/2 transition-colors">
-                        <td className="py-3 font-bold text-white flex items-center gap-2">
+                        <td className="py-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
                           <span className="w-1.5 h-1.5 rounded-full bg-primary" />
                           {b.branch}
                         </td>
@@ -614,7 +614,7 @@ export default function PayrollPage() {
               {/* Branch share breakdown chart */}
               <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl flex flex-col justify-between">
                 <div>
-                  <h3 className="text-sm font-bold text-white">Salary Cost Share</h3>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">Salary Cost Share</h3>
                   <p className="text-[11px] text-slate-400">Branch percentage allocation</p>
                 </div>
                 <div className="h-[160px] flex items-center justify-center relative my-2">
@@ -638,7 +638,7 @@ export default function PayrollPage() {
                     </PieChart>
                   </ResponsiveContainer>
                   <div className="absolute flex flex-col items-center">
-                    <span className="text-xs font-black text-white">Share %</span>
+                    <span className="text-xs font-bold text-slate-900 dark:text-white">Share %</span>
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 text-[9px]">
@@ -657,7 +657,7 @@ export default function PayrollPage() {
         <div className="space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-base font-bold text-white">Staff Salary Configuration Profiles</h3>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">Staff Salary Configuration Profiles</h3>
               <p className="text-xs text-slate-400">Set base package rates, allowances, deductions, and banking channels for registry staff</p>
             </div>
             <button
@@ -712,7 +712,7 @@ export default function PayrollPage() {
                       <tr key={prof.employee_id} className="hover:bg-white/2 transition-colors">
                         <td className="py-4">
                           <div>
-                            <span className="font-bold text-white block">{prof.employee_name}</span>
+                            <span className="font-bold text-slate-900 dark:text-white block">{prof.employee_name}</span>
                             <span className="text-[11px] text-slate-500 font-mono">{prof.employee_email} ({prof.role_name})</span>
                           </div>
                         </td>
@@ -732,7 +732,7 @@ export default function PayrollPage() {
                         <td className="py-4 text-xs">
                           {hasSetup && prof.bank_name ? (
                             <div>
-                              <span className="font-bold block text-white">{prof.bank_name}</span>
+                              <span className="font-bold block text-slate-900 dark:text-white">{prof.bank_name}</span>
                               <span className="text-[10px] text-slate-400 block font-mono">A/C: {prof.account_number}</span>
                               <span className="text-[10px] text-slate-500 block font-mono">IFSC: {prof.ifsc_code} | PAN: {prof.pan_number || '—'}</span>
                             </div>
@@ -779,7 +779,7 @@ export default function PayrollPage() {
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
-              <h3 className="text-base font-bold text-white">Staff Daily Attendance Sheets</h3>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">Staff Daily Attendance Sheets</h3>
               <p className="text-xs text-slate-400">Track and manage attendance records. Absent days calculate leaf adjustments during payroll runs</p>
             </div>
             <div className="flex items-center gap-3">
@@ -861,7 +861,7 @@ export default function PayrollPage() {
                     <tr key={att.id} className="hover:bg-white/2 transition-colors">
                       <td className="py-4">
                         <div>
-                          <span className="font-bold text-white block">{att.employee_name}</span>
+                          <span className="font-bold text-slate-900 dark:text-white block">{att.employee_name}</span>
                           <span className="text-[11px] text-slate-500 font-mono">{att.employee_email}</span>
                         </div>
                       </td>
@@ -954,7 +954,7 @@ export default function PayrollPage() {
         <div className="space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-base font-bold text-white">Salary Advances & Loan Records</h3>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">Salary Advances & Loan Records</h3>
               <p className="text-xs text-slate-400">Review advance salary request configurations, track remaining scopes, and verify approval transitions</p>
             </div>
             <button
@@ -1021,7 +1021,7 @@ export default function PayrollPage() {
                     <tr key={adv.id} className="hover:bg-white/2 transition-colors">
                       <td className="py-4">
                         <div>
-                          <span className="font-bold text-white block">{adv.employee_name}</span>
+                          <span className="font-bold text-slate-900 dark:text-white block">{adv.employee_name}</span>
                           <span className="text-[11px] text-slate-500 font-mono">{adv.employee_email}</span>
                         </div>
                       </td>
@@ -1033,7 +1033,7 @@ export default function PayrollPage() {
                           day: 'numeric'
                         })}
                       </td>
-                      <td className="py-4 font-mono text-xs font-semibold text-white">₹{Number(adv.amount).toLocaleString('en-IN')}</td>
+                      <td className="py-4 font-mono text-xs font-bold text-slate-900 dark:text-white">₹{Number(adv.amount).toLocaleString('en-IN')}</td>
                       <td className="py-4 font-mono text-xs text-slate-400">₹{Number(adv.repayment_monthly).toLocaleString('en-IN')}</td>
                       <td className="py-4 font-mono text-xs font-bold text-primary">₹{Number(adv.remaining_balance).toLocaleString('en-IN')}</td>
                       <td className="py-4">
@@ -1092,7 +1092,7 @@ export default function PayrollPage() {
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
-              <h3 className="text-base font-bold text-white">Payroll ledger & salary logs</h3>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">Payroll ledger & salary logs</h3>
               <p className="text-xs text-slate-400">
                 {isEmployee 
                   ? 'Your processed monthly payout history statements and downloaded payslip invoices'
@@ -1111,7 +1111,7 @@ export default function PayrollPage() {
                   />
                   <button
                     onClick={handleExportCSV}
-                    className="px-4 py-2 bg-slate-800 border border-white/10 hover:bg-slate-700 text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+                    className="px-4 py-2 bg-white dark:bg-slate-800 border border-purple-200 dark:border-white/10 hover:bg-purple-50 dark:hover:bg-slate-700 text-purple-700 dark:text-white text-xs font-semibold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
                   >
                     <Download className="w-4 h-4 text-primary" />
                     <span>Export CSV</span>
@@ -1189,7 +1189,7 @@ export default function PayrollPage() {
                       <tr key={p.id} className="hover:bg-white/2 transition-colors">
                         <td className="py-4">
                           <div>
-                            <span className="font-bold text-white block">{p.employee_name}</span>
+                            <span className="font-bold text-slate-900 dark:text-white block">{p.employee_name}</span>
                             <span className="text-[11px] text-slate-500 font-mono">{p.employee_email}</span>
                           </div>
                         </td>
@@ -1210,7 +1210,7 @@ export default function PayrollPage() {
                             <span className="text-slate-500 font-mono">—</span>
                           )}
                         </td>
-                        <td className="py-4 font-mono text-xs font-black text-white">
+                        <td className="py-4 font-mono text-xs font-bold text-slate-900 dark:text-white">
                           <div>
                             <span className="text-emerald-400 font-bold text-sm">₹{Number(p.net_salary).toLocaleString('en-IN')}</span>
                             {Number(p.bonus) > 0 && (
@@ -1302,7 +1302,7 @@ export default function PayrollPage() {
           <div onClick={() => setShowProfileModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-md bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Briefcase className="w-5 h-5 text-primary" /> Setup Salary Profile
               </h3>
               <p className="text-xs text-slate-400 mt-1">Setup employee base earnings packages, allowances, and bank accounts</p>
@@ -1433,7 +1433,7 @@ export default function PayrollPage() {
           <div onClick={() => setShowAttendanceModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-md bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Clock className="w-5 h-5 text-primary" /> Log Daily Attendance
               </h3>
               <p className="text-xs text-slate-400 mt-1">Log present or absent status for database staff members</p>
@@ -1536,7 +1536,7 @@ export default function PayrollPage() {
           <div onClick={() => setShowAdvanceModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-md bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <TrendingUp className="w-5 h-5 text-primary" /> Request Salary Advance
               </h3>
               <p className="text-xs text-slate-400 mt-1">Submit cash advance requests. repayment rates recover automatically during payroll runs</p>
@@ -1616,7 +1616,7 @@ export default function PayrollPage() {
           <div onClick={() => setShowProcessModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-lg bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Calendar className="w-5 h-5 text-primary" /> Calculate Monthly Payroll
               </h3>
               <p className="text-xs text-slate-400 mt-1">Compute attendance-based deductions, recover advances, and generate draft payslip sheets</p>
@@ -1700,7 +1700,7 @@ export default function PayrollPage() {
                         <span className="font-mono">+₹{Number(processForm.bonus).toLocaleString()}</span>
                       </div>
                     )}
-                    <div className="flex justify-between text-xs font-bold text-white border-t border-white/5 pt-2 mt-1">
+                    <div className="flex justify-between text-xs font-bold text-slate-900 dark:text-white border-t border-white/5 pt-2 mt-1">
                       <span>Estimated Net Salary Payout:</span>
                       <span className="text-primary font-mono">
                         ₹{(calculationPreview.netSalary + Number(processForm.bonus || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
@@ -1751,7 +1751,7 @@ export default function PayrollPage() {
           <div onClick={() => setShowPayModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-sm bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6 animate-scaleIn">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <IndianRupee className="w-5 h-5 text-primary" /> Record Salary Disbursement
               </h3>
               <p className="text-xs text-slate-400 mt-1">Disburse payout amount. Logs payments and auto-records branch expenses.</p>

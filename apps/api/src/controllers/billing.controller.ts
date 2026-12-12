@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { query, pool } from '../config/database';
 import { z } from 'zod';
 import { sendPaymentReceiptEmail } from '../services/notify.service';
+import { invalidateStudentCache } from './student.controller';
 
 const studentDataSchema = z.object({
   branchId: z.string().uuid('Invalid Branch ID'),
@@ -55,14 +56,36 @@ export const collectFee = async (req: Request, res: Response) => {
           throw new Error('Unauthorized or invalid branch selection.');
         }
 
-        // 1. Generate customized Student ID Card number (e.g. STU-2026-XXXX)
+        // 1. Generate customized Student ID Card number (e.g. STU-2026-XXXX) with collision protection
         const year = new Date().getFullYear();
-        const countResult = await dbClient.query(
-          "SELECT count(*) as total FROM students WHERE student_id_card LIKE $1",
-          [`STU-${year}-%`]
+        const prefix = `STU-${year}-`;
+        const existingCardsRes = await dbClient.query(
+          "SELECT student_id_card FROM students WHERE student_id_card LIKE $1 ORDER BY student_id_card DESC LIMIT 100",
+          [`${prefix}%`]
         );
-        const count = parseInt(countResult.rows[0].total) + 1;
-        const studentIdCard = `STU-${year}-${count.toString().padStart(4, '0')}`;
+        let maxNum = 0;
+        if (existingCardsRes.rows.length > 0) {
+          for (const row of existingCardsRes.rows) {
+            const numPart = parseInt(row.student_id_card.replace(prefix, ''), 10);
+            if (!isNaN(numPart) && numPart > maxNum) {
+              maxNum = numPart;
+            }
+          }
+        }
+        let studentIdCard = '';
+        let nextNum = maxNum + 1;
+        while (true) {
+          const candidate = `${prefix}${nextNum.toString().padStart(4, '0')}`;
+          const check = await dbClient.query(
+            'SELECT id FROM students WHERE student_id_card = $1',
+            [candidate]
+          );
+          if (check.rows.length === 0) {
+            studentIdCard = candidate;
+            break;
+          }
+          nextNum++;
+        }
 
         // 2. Reserve / occupy seat if assigned
         if (data.studentData.assignedSeatId) {
@@ -103,6 +126,14 @@ export const collectFee = async (req: Request, res: Response) => {
           ]
         );
         student = studentInsertResult.rows[0];
+
+        if (data.studentData.assignedSeatId && data.studentData.assignedShiftId) {
+          await dbClient.query(
+            `INSERT INTO seat_allocations (student_id, seat_id, shift_id, start_date, status)
+             VALUES ($1, $2, $3, CURRENT_DATE, 'active')`,
+            [student.id, data.studentData.assignedSeatId, data.studentData.assignedShiftId]
+          );
+        }
       } else {
         // Fetch existing Student details
         const params = [data.studentId, req.tenantId];
@@ -222,6 +253,7 @@ export const collectFee = async (req: Request, res: Response) => {
       }
 
       await dbClient.query('COMMIT');
+      invalidateStudentCache(req.tenantId);
 
       // Dispatch automated receipt confirmation email asynchronously
       if (student.email) {
@@ -333,5 +365,100 @@ export const getInvoices = async (req: Request, res: Response) => {
   } catch (err) {
     console.error('Error fetching invoices:', err);
     res.status(500).json({ success: false, message: 'Failed to fetch transaction logs.' });
+  }
+};
+
+const payDueSchema = z.object({
+  subscriptionId: z.string().uuid('Invalid Subscription ID'),
+  amountPaid: z.number().positive('Amount paid must be greater than 0'),
+  paymentMode: z.enum(['cash', 'bank_transfer', 'cheque', 'upi', 'card', 'net_banking']),
+  remarks: z.string().optional().nullable(),
+});
+
+export const payDue = async (req: Request, res: Response) => {
+  const client = pool;
+  try {
+    const data = payDueSchema.parse(req.body);
+    const dbClient = await client.connect();
+
+    try {
+      await dbClient.query('BEGIN');
+
+      // 1. Fetch subscription details and check tenant permissions
+      const subResult = await dbClient.query(
+        `SELECT ss.*, s.name as student_name, s.student_id_card, s.email, pl.name as plan_name, b.tenant_id
+         FROM student_subscriptions ss
+         JOIN students s ON ss.student_id = s.id
+         JOIN plans pl ON ss.plan_id = pl.id
+         JOIN branches b ON s.branch_id = b.id
+         WHERE ss.id = $1 AND b.tenant_id = $2`,
+        [data.subscriptionId, req.tenantId]
+      );
+
+      if (subResult.rows.length === 0) {
+        throw new Error('Subscription record not found or unauthorized.');
+      }
+
+      const subscription = subResult.rows[0];
+      const currentDue = Number(subscription.due_amount) || 0;
+
+      if (currentDue <= 0) {
+        throw new Error('This subscription has no remaining due balance.');
+      }
+
+      const newDueAmount = Math.max(0, currentDue - data.amountPaid);
+
+      // 2. Update subscription due_amount
+      await dbClient.query(
+        `UPDATE student_subscriptions 
+         SET due_amount = $1 
+         WHERE id = $2`,
+        [newDueAmount, subscription.id]
+      );
+
+      // 3. Create payment log
+      const transactionId = `TXN-DUE-${Date.now().toString().slice(-8)}`;
+      const paymentResult = await dbClient.query(
+        `INSERT INTO payments (subscription_id, transaction_id, amount, payment_mode, payment_status, collected_by, remarks)
+         VALUES ($1, $2, $3, $4, 'completed', $5, $6)
+         RETURNING *`,
+        [subscription.id, transactionId, data.amountPaid, data.paymentMode, req.user?.id || null, data.remarks || 'Due payment collection']
+      );
+
+      await dbClient.query('COMMIT');
+      invalidateStudentCache(req.tenantId);
+
+      // Dispatch async receipt email
+      if (subscription.email) {
+        sendPaymentReceiptEmail(subscription.email, {
+          invoiceNumber: transactionId,
+          studentName: subscription.student_name,
+          studentIdCard: subscription.student_id_card,
+          planName: `${subscription.plan_name} (Due Settlement)`,
+          amountPaid: data.amountPaid,
+          dueAmount: newDueAmount,
+          paymentMode: data.paymentMode,
+          endDate: new Date(subscription.end_date).toISOString().split('T')[0]
+        }).catch((err) => console.error('Failed to dispatch due payment receipt email:', err));
+      }
+
+      res.status(200).json({
+        success: true,
+        message: 'Remaining balance payment recorded successfully.',
+        newDueAmount,
+        payment: paymentResult.rows[0],
+      });
+    } catch (txErr: any) {
+      await dbClient.query('ROLLBACK');
+      throw txErr;
+    } finally {
+      dbClient.release();
+    }
+  } catch (err: any) {
+    if (err instanceof z.ZodError) {
+      return res.status(400).json({ success: false, errors: err.errors });
+    }
+    console.error('Error paying due amount:', err);
+    res.status(500).json({ success: false, message: err.message || 'Failed to process due payment.' });
   }
 };

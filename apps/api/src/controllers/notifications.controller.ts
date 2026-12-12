@@ -585,61 +585,61 @@ export const getNotificationAnalytics = async (req: Request, res: Response) => {
     let targetClause = '';
     const params: any[] = [tenantId];
     if (isBranchAdmin && branchId) {
-      targetClause = ` AND (s.branch_id = $2 OR u.branch_id = $2)`;
+      targetClause = ` AND COALESCE(s.branch_id, u.branch_id) = $2`;
       params.push(branchId);
     }
 
-    // 1. Core Metrics counts
-    const countsRes = await query(
-      `SELECT 
-         COUNT(*) as total_sent,
-         COUNT(CASE WHEN n.is_read = true THEN 1 END) as read_count,
-         COUNT(CASE WHEN n.is_read = false THEN 1 END) as unread_count
-       FROM notifications n
-       LEFT JOIN students s ON n.student_id = s.id
-       LEFT JOIN users u ON n.user_id = u.id
-       LEFT JOIN branches b ON (s.branch_id = b.id OR u.branch_id = b.id)
-       WHERE b.tenant_id = $1 ${targetClause}`,
-      params
-    );
-
-    // 2. Counts grouped by Category
-    const categoryRes = await query(
-      `SELECT n.category, COUNT(*) as count
-       FROM notifications n
-       LEFT JOIN students s ON n.student_id = s.id
-       LEFT JOIN users u ON n.user_id = u.id
-       LEFT JOIN branches b ON (s.branch_id = b.id OR u.branch_id = b.id)
-       WHERE b.tenant_id = $1 ${targetClause}
-       GROUP BY n.category`,
-      params
-    );
-
-    // 3. Counts grouped by Priority
-    const priorityRes = await query(
-      `SELECT n.priority, COUNT(*) as count
-       FROM notifications n
-       LEFT JOIN students s ON n.student_id = s.id
-       LEFT JOIN users u ON n.user_id = u.id
-       LEFT JOIN branches b ON (s.branch_id = b.id OR u.branch_id = b.id)
-       WHERE b.tenant_id = $1 ${targetClause}
-       GROUP BY n.priority`,
-      params
-    );
-
-    // 4. Most active branch counts
-    const branchRes = await query(
-      `SELECT b.name as branch_name, COUNT(*) as count
-       FROM notifications n
-       LEFT JOIN students s ON n.student_id = s.id
-       LEFT JOIN users u ON n.user_id = u.id
-       JOIN branches b ON (s.branch_id = b.id OR u.branch_id = b.id)
-       WHERE b.tenant_id = $1
-       GROUP BY b.name
-       ORDER BY count DESC
-       LIMIT 5`,
-      [tenantId]
-    );
+    // Execute analytics queries in parallel for optimal responsiveness
+    const [countsRes, categoryRes, priorityRes, branchRes] = await Promise.all([
+      // 1. Core Metrics counts
+      query(
+        `SELECT 
+           COUNT(*) as total_sent,
+           COUNT(CASE WHEN n.is_read = true THEN 1 END) as read_count,
+           COUNT(CASE WHEN n.is_read = false THEN 1 END) as unread_count
+         FROM notifications n
+         LEFT JOIN students s ON n.student_id = s.id
+         LEFT JOIN users u ON n.user_id = u.id
+         LEFT JOIN branches b ON b.id = COALESCE(s.branch_id, u.branch_id)
+         WHERE b.tenant_id = $1 ${targetClause}`,
+        params
+      ),
+      // 2. Counts grouped by Category
+      query(
+        `SELECT n.category, COUNT(*) as count
+         FROM notifications n
+         LEFT JOIN students s ON n.student_id = s.id
+         LEFT JOIN users u ON n.user_id = u.id
+         LEFT JOIN branches b ON b.id = COALESCE(s.branch_id, u.branch_id)
+         WHERE b.tenant_id = $1 ${targetClause}
+         GROUP BY n.category`,
+        params
+      ),
+      // 3. Counts grouped by Priority
+      query(
+        `SELECT n.priority, COUNT(*) as count
+         FROM notifications n
+         LEFT JOIN students s ON n.student_id = s.id
+         LEFT JOIN users u ON n.user_id = u.id
+         LEFT JOIN branches b ON b.id = COALESCE(s.branch_id, u.branch_id)
+         WHERE b.tenant_id = $1 ${targetClause}
+         GROUP BY n.priority`,
+        params
+      ),
+      // 4. Most active branch counts
+      query(
+        `SELECT b.name as branch_name, COUNT(*) as count
+         FROM notifications n
+         LEFT JOIN students s ON n.student_id = s.id
+         LEFT JOIN users u ON n.user_id = u.id
+         JOIN branches b ON b.id = COALESCE(s.branch_id, u.branch_id)
+         WHERE b.tenant_id = $1
+         GROUP BY b.name
+         ORDER BY count DESC
+         LIMIT 5`,
+        [tenantId]
+      ),
+    ]);
 
     const analytics = {
       totalSent: parseInt(countsRes.rows[0].total_sent || '0', 10),

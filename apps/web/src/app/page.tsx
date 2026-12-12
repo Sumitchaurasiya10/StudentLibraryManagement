@@ -1,16 +1,19 @@
 'use client';
 
 import { useEffect } from 'react';
+import { getAuthStorageItem } from '../lib/api-client';
 
 export default function RootPage() {
   useEffect(() => {
-    const userPayload = localStorage.getItem('user_payload');
-    const token = localStorage.getItem('access_token');
+    const userPayload = getAuthStorageItem('user_payload');
+    const token = getAuthStorageItem('access_token');
 
     if (userPayload && token) {
       try {
         const user = JSON.parse(userPayload);
-        if (user.role === 'student') {
+        if (user.role === 'Platform Admin' || user.permissions?.includes('platform:manage')) {
+          window.location.href = '/platform/dashboard';
+        } else if (user.role === 'student') {
           window.location.href = '/student/dashboard';
         } else {
           window.location.href = '/admin';

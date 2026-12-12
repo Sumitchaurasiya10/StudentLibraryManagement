@@ -1,155 +1,274 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Mail, Lock, Library, Loader2, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { GraduationCap, Mail, BookOpen, QrCode, CalendarCheck } from 'lucide-react';
+import { apiClient, clearAuthStorage } from '../../../lib/api-client';
+import { BRAND } from '../../../config/brand';
+import { StudyNestLogo } from '../../../components/brand/StudyNestLogo';
+import { AuthLayout } from '../../../components/auth/AuthLayout';
+import { AuthCard } from '../../../components/auth/AuthCard';
+import { AuthInput } from '../../../components/auth/AuthInput';
+import { PasswordInput } from '../../../components/auth/PasswordInput';
+import { RememberMe } from '../../../components/auth/RememberMe';
+import { ForgotPassword } from '../../../components/auth/ForgotPassword';
+import { AuthButton } from '../../../components/auth/AuthButton';
+import { ContactSupportTrigger } from '../../../components/auth/ContactSupportModal';
+import { StudentLoginBackground } from '../../../components/auth/StudentLoginBackground';
+
+const STUDENT_REMEMBER_ID_KEY = 'studynest_student_remembered_id';
+const STUDENT_REMEMBER_PREF_KEY = 'studynest_student_remember_pref';
 
 export default function StudentLoginPage() {
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ identifier?: string; password?: string }>({});
+
+  const submittingRef = useRef(false);
+
+  // Restore non-sensitive remembered Student ID / email (never stores passwords)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try {
+        const savedPref = localStorage.getItem(STUDENT_REMEMBER_PREF_KEY);
+        const savedId = localStorage.getItem(STUDENT_REMEMBER_ID_KEY);
+        if (savedPref === 'false') {
+          setRememberMe(false);
+        } else if (savedId) {
+          setIdentifier(savedId);
+          setRememberMe(true);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const validateForm = (): boolean => {
+    const nextErrors: { identifier?: string; password?: string } = {};
+    if (!identifier.trim()) {
+      nextErrors.identifier = 'Student ID or Email is required.';
+    }
+    if (!password) {
+      nextErrors.password = 'Password is required.';
+    }
+    setFieldErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email || !password) {
-      setError('Please fill in all fields.');
-      return;
-    }
+    if (submittingRef.current || loading) return;
 
-    setLoading(true);
     setError(null);
+    if (!validateForm()) return;
+
+    submittingRef.current = true;
+    setLoading(true);
 
     try {
-      // Direct call to student portal login
-      const host = window.location.hostname;
-      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api/v1';
-      const tenant = host === 'localhost' || host === '127.0.0.1' ? 'demo' : host.split('.')[0];
-      
-      const response = await fetch(`${apiBase}/auth/student/login`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Tenant-ID': tenant,
-        },
-        body: JSON.stringify({ email, password }),
+      const res = await apiClient.post('/auth/student/login', {
+        email: identifier.trim(),
+        password,
+        rememberMe,
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.message || 'Login failed.');
+      if (res.data?.success && res.data?.student) {
+        const token = res.data.accessToken || res.data.token;
+        const refreshToken = res.data.refreshToken;
+        const studentPayload = {
+          ...res.data.student,
+          role: 'student',
+        };
+
+        if (!token) {
+          setError('Authentication token missing from server response.');
+          setLoading(false);
+          submittingRef.current = false;
+          return;
+        }
+
+        clearAuthStorage();
+        const targetStorage = rememberMe ? localStorage : sessionStorage;
+
+        targetStorage.setItem('access_token', token);
+        if (rememberMe && refreshToken) {
+          targetStorage.setItem('refresh_token', refreshToken);
+        }
+        targetStorage.setItem('user_payload', JSON.stringify(studentPayload));
+        targetStorage.setItem('student_token', token);
+        targetStorage.setItem('student_session', JSON.stringify(studentPayload));
+
+        if (studentPayload.tenantId) {
+          targetStorage.setItem('tenant_id', studentPayload.tenantId);
+        }
+        if (studentPayload.tenantSubdomain) {
+          targetStorage.setItem('tenant_subdomain', studentPayload.tenantSubdomain);
+        }
+
+        try {
+          localStorage.setItem(STUDENT_REMEMBER_PREF_KEY, String(rememberMe));
+          if (rememberMe) {
+            localStorage.setItem(STUDENT_REMEMBER_ID_KEY, identifier.trim());
+          } else {
+            localStorage.removeItem(STUDENT_REMEMBER_ID_KEY);
+          }
+        } catch {
+          // Ignore storage errors
+        }
+
+        window.location.href = '/student/dashboard';
+      } else {
+        setError(res.data?.message || 'Student authentication failed.');
+        setLoading(false);
+        submittingRef.current = false;
       }
-
-      // Store student details and token
-      localStorage.setItem('access_token', data.accessToken);
-      localStorage.setItem('refresh_token', data.refreshToken);
-      localStorage.setItem('user_payload', JSON.stringify({
-        id: data.student.id,
-        name: data.student.name,
-        email: data.student.email,
-        studentIdCard: data.student.studentIdCard,
-        role: 'student',
-        permissions: ['student:portal'],
-      }));
-
-      // Redirect to Student Portal dashboard
-      window.location.href = '/student/dashboard';
-    } catch (err: any) {
-      setError(err.message || 'Failed to authenticate. Verify credentials.');
+    } catch (err: unknown) {
+      const apiErr = err as {
+        response?: { data?: { message?: string; errors?: { message?: string }[] } };
+        userFriendlyMessage?: string;
+      };
+      setError(
+        apiErr?.response?.data?.message ||
+          apiErr?.response?.data?.errors?.[0]?.message ||
+          apiErr?.userFriendlyMessage ||
+          'Invalid Student ID / Email or password.'
+      );
       setLoading(false);
+      submittingRef.current = false;
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4 relative overflow-hidden bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-950/40 via-[hsl(217,33%,4%)] to-[hsl(217,33%,4%)]">
-      {/* Background Orbs */}
-      <div className="absolute top-[-10%] left-[-10%] w-[350px] h-[350px] rounded-full bg-primary/20 blur-[100px] pointer-events-none" />
-      <div className="absolute bottom-[-10%] right-[-10%] w-[350px] h-[350px] rounded-full bg-accent-pink/15 blur-[100px] pointer-events-none" />
-
-      <div className="w-full max-w-md">
-        <div className="flex flex-col items-center mb-8">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-primary to-accent-pink flex items-center justify-center shadow-[0_0_20px_rgba(168,85,247,0.4)] mb-4 border border-white/10 animate-pulse">
-            <Library className="w-7 h-7 text-white" />
+    <AuthLayout
+      variant="student"
+      background={<StudentLoginBackground />}
+      maxWidthClass="max-w-6xl"
+      footerTagline={BRAND.tagline}
+      footerLeft={
+        <div className="flex items-center gap-4 lg:gap-5 text-[#172D35] dark:text-[#B4CAC7] font-semibold">
+          <div className="flex items-center gap-1.5">
+            <span className="w-6 h-6 rounded-lg bg-[#E7F5F1] dark:bg-[#168B89]/25 flex items-center justify-center text-[#168B89] dark:text-[#55D0C6]">
+              <BookOpen className="w-3.5 h-3.5" />
+            </span>
+            <span className="text-[11px]">Dedicated Study Desk</span>
           </div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-white mb-1 bg-gradient-to-r from-white via-slate-200 to-slate-400 bg-clip-text text-transparent">
-            LibrarySaaS Portal
-          </h1>
-          <p className="text-sm text-slate-400">Student Portal Login Desk</p>
+          <div className="flex items-center gap-1.5">
+            <span className="w-6 h-6 rounded-lg bg-[#E7F5F1] dark:bg-[#168B89]/25 flex items-center justify-center text-[#168B89] dark:text-[#55D0C6]">
+              <QrCode className="w-3.5 h-3.5" />
+            </span>
+            <span className="text-[11px]">QR Check-In Pass</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-6 h-6 rounded-lg bg-[#E7F5F1] dark:bg-[#168B89]/25 flex items-center justify-center text-[#168B89] dark:text-[#55D0C6]">
+              <CalendarCheck className="w-3.5 h-3.5" />
+            </span>
+            <span className="text-[11px]">Attendance &amp; Renewal</span>
+          </div>
+        </div>
+      }
+    >
+      <div className="grid grid-cols-1 lg:grid-cols-12 items-center gap-6 lg:gap-8">
+        {/* Left Visual Callout Zone over Sunlit Reading Room */}
+        <div className="hidden lg:flex lg:col-span-6 flex-col items-start justify-start min-h-[360px] pt-2 pl-4">
+          <div className="inline-flex flex-col items-center -rotate-3 ml-16 mt-2">
+            <p className="font-display text-2xl font-extrabold text-[#124F52] dark:text-[#EDF7F5] leading-snug drop-shadow-xs">
+              Study Smart...
+              <span className="block text-[#168B89] dark:text-[#55D0C6] pl-4">
+                Achieve More....
+              </span>
+            </p>
+            <svg viewBox="0 0 110 42" fill="none" className="w-24 h-9 mt-1 ml-12 text-[#168B89] dark:text-[#55D0C6]">
+              <path
+                d="M6 8C34 24 68 30 98 22"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeDasharray="4 4"
+                strokeLinecap="round"
+              />
+              <path
+                d="M90 16L101 21L93 30"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </div>
         </div>
 
-        <div className="bg-slate-900/40 backdrop-blur-xl border border-white/5 rounded-3xl p-8 shadow-[0_8px_32px_rgba(0,0,0,0.37)]">
-          <h2 className="text-xl font-semibold text-white mb-6">Sign In to your Desk</h2>
+        {/* Right Column: Horizontal StudyNest Logo + Student Portal Card */}
+        <div className="lg:col-span-6 flex flex-col items-center justify-center">
+          <div className="mb-4 flex justify-center">
+            <StudyNestLogo
+              bareMark
+              size="lg"
+              subtitle={BRAND.tagline}
+            />
+          </div>
 
-          {error && (
-            <div className="mb-6 p-4 rounded-xl bg-red-950/40 border border-red-500/20 text-red-200 text-sm flex items-start gap-3">
-              <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
+          <AuthCard
+            badge="Student Portal"
+            heading="Welcome Back, Student!"
+            subtitle="Your study journey continues here."
+            icon={<GraduationCap className="w-5 h-5" />}
+            error={error}
+            footer={<ContactSupportTrigger audience="student" />}
+          >
+            <form onSubmit={handleSubmit} noValidate className="space-y-4">
+              <AuthInput
+                id="student-identifier"
+                name="identifier"
+                type="text"
+                label="Student ID / Email"
+                icon={<Mail className="w-4.5 h-4.5" />}
+                placeholder="Enter your student ID or email"
+                autoComplete="username"
+                value={identifier}
+                error={fieldErrors.identifier}
+                onChange={(val) => {
+                  setIdentifier(val);
+                  if (fieldErrors.identifier) {
+                    setFieldErrors((prev) => ({ ...prev, identifier: undefined }));
+                  }
+                  if (error) setError(null);
+                }}
+              />
 
-          <form onSubmit={handleSubmit} className="space-y-5">
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">Student Email Address</label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-slate-400">
-                  <Mail className="w-5 h-5" />
-                </div>
-                <input
-                  suppressHydrationWarning={true}
-                  type="email"
-                  required
-                  placeholder="student@mylibrary.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="block w-full pl-11 pr-4 py-3 bg-slate-950/60 border border-white/5 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all duration-200 text-sm"
+              <PasswordInput
+                id="student-password"
+                value={password}
+                error={fieldErrors.password}
+                onChange={(val) => {
+                  setPassword(val);
+                  if (fieldErrors.password) {
+                    setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                  }
+                  if (error) setError(null);
+                }}
+              />
+
+              <div className="flex items-center justify-between pt-0.5">
+                <RememberMe
+                  id="student-remember-me"
+                  checked={rememberMe}
+                  onChange={setRememberMe}
                 />
+                <ForgotPassword href="/reset-password?portal=student" />
               </div>
-            </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">Password</label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-slate-400">
-                  <Lock className="w-5 h-5" />
-                </div>
-                <input
-                  suppressHydrationWarning={true}
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  placeholder="••••••••"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="block w-full pl-11 pr-12 py-3 bg-slate-950/60 border border-white/5 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all duration-200 text-sm"
-                />
-                <button
-                  suppressHydrationWarning={true}
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-4 flex items-center text-slate-400 hover:text-white transition-colors"
-                >
-                  {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                </button>
-              </div>
-            </div>
-
-            <button
-              suppressHydrationWarning={true}
-              type="submit"
-              disabled={loading}
-              className="w-full mt-2 py-3 px-4 bg-gradient-to-r from-primary to-accent-pink text-white font-medium rounded-xl hover:opacity-95 disabled:opacity-50 transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer shadow-[0_4px_12px_rgba(168,85,247,0.2)]"
-            >
-              {loading ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>Authenticating...</span>
-                </>
-              ) : (
-                <span>Access Student Dashboard</span>
-              )}
-            </button>
-          </form>
+              <AuthButton
+                label="Sign In"
+                loadingLabel="Signing in..."
+                loading={loading}
+              />
+            </form>
+          </AuthCard>
         </div>
       </div>
-    </div>
+    </AuthLayout>
   );
 }

@@ -274,10 +274,10 @@ export const runSchedulerJobs = async () => {
   }
 };
 
-let schedulerIntervalId: NodeJS.Timeout | null = null;
+let schedulerIntervalId: any = null;
 
 /**
- * Starts the scheduler loop running every 15 seconds
+ * Starts the scheduler loop running every 60 seconds
  */
 export const startNotificationScheduler = () => {
   if (schedulerIntervalId) return;
@@ -286,8 +286,8 @@ export const startNotificationScheduler = () => {
   // Run once immediately
   runSchedulerJobs();
 
-  // Set interval to run every 15 seconds
-  schedulerIntervalId = setInterval(runSchedulerJobs, 15000);
+  // Set interval to run every 60 seconds (reduced from 15s to prevent database contention)
+  schedulerIntervalId = setInterval(runSchedulerJobs, 60000);
 };
 
 /**

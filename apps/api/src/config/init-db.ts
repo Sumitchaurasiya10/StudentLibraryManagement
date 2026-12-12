@@ -1,4 +1,4 @@
-import { pool } from './database';
+import { acquireManagedClient } from './database';
 import bcrypt from 'bcryptjs';
 
 const SCHEMA_DDL = `
@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS users (
     name VARCHAR(100) NOT NULL,
     email VARCHAR(100) NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
+    initial_password VARCHAR(255),
     mobile VARCHAR(15) NOT NULL,
     avatar_url VARCHAR(255),
     is_active BOOLEAN DEFAULT true,
@@ -188,7 +189,7 @@ CREATE TABLE IF NOT EXISTS attendance (
     student_id UUID REFERENCES students(id) ON DELETE CASCADE,
     check_in TIMESTAMP WITH TIME ZONE NOT NULL,
     check_out TIMESTAMP WITH TIME ZONE,
-    status VARCHAR(20) DEFAULT 'present' CHECK (status IN ('present', 'absent', 'late', 'half_day', 'early_exit')),
+    status VARCHAR(20) DEFAULT 'present' CHECK (status IN ('present', 'absent')),
     device_source VARCHAR(30) DEFAULT 'manual' CHECK (device_source IN ('biometric', 'rfid', 'qr_code', 'manual')),
     recorded_by UUID REFERENCES users(id) ON DELETE RESTRICT
 );
@@ -258,6 +259,8 @@ CREATE INDEX IF NOT EXISTS idx_attendance_student_id ON attendance(student_id);
 CREATE INDEX IF NOT EXISTS idx_seats_room_status ON seats(room_id, status);
 CREATE INDEX IF NOT EXISTS idx_complaints_student ON complaints(student_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_student ON notifications(student_id);
+CREATE INDEX IF NOT EXISTS idx_floors_branch_level ON floors(branch_id, level ASC);
+CREATE INDEX IF NOT EXISTS idx_shifts_branch_start ON shifts(branch_id, start_time ASC);
 
 -- 22. Salary Payments Table
 CREATE TABLE IF NOT EXISTS salary_payments (
@@ -426,9 +429,9 @@ CREATE TABLE IF NOT EXISTS attendance_sessions (
     check_in_time TIMESTAMP WITH TIME ZONE NOT NULL,
     check_out_time TIMESTAMP WITH TIME ZONE,
     duration_seconds INTEGER DEFAULT 0,
-    status VARCHAR(25) DEFAULT 'NORMAL' CHECK (status IN ('NORMAL', 'LATE_ENTRY', 'EARLY_EXIT', 'HALF_DAY', 'AUTO_CHECKOUT', 'INVALID_SESSION', 'ABSENT')),
-    device_source VARCHAR(30) DEFAULT 'manual' CHECK (device_source IN ('biometric', 'rfid', 'qr_code', 'manual')),
-    checkout_type VARCHAR(20) DEFAULT 'MANUAL' CHECK (checkout_type IN ('MANUAL', 'QR_SCAN', 'AUTO_CHECKOUT')),
+    status VARCHAR(25) DEFAULT 'NORMAL' CHECK (status IN ('PRESENT', 'ABSENT', 'NORMAL', 'EARLY_EXIT', 'HALF_DAY', 'AUTO_CHECKOUT', 'INVALID_SESSION', 'ACTIVE', 'COMPLETED', 'SYSTEM_CLOSED', 'STAFF_CORRECTED')),
+    device_source VARCHAR(30) DEFAULT 'manual' CHECK (device_source IN ('biometric', 'rfid', 'qr_code', 'manual', 'STATIC_QR', 'DYNAMIC_QR')),
+    checkout_type VARCHAR(20) DEFAULT 'MANUAL' CHECK (checkout_type IN ('MANUAL', 'QR_SCAN', 'AUTO_CHECKOUT', 'STATIC_QR', 'DYNAMIC_QR', 'SYSTEM_CLOSED', 'STAFF_CORRECTED')),
     is_valid_session BOOLEAN DEFAULT true,
     validation_reason VARCHAR(255),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -457,17 +460,164 @@ CREATE TABLE IF NOT EXISTS attendance_analytics (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 34. Branch Attendance Configs Table
+CREATE TABLE IF NOT EXISTS branch_attendance_configs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    branch_id UUID UNIQUE NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+    attendance_mode VARCHAR(20) NOT NULL DEFAULT 'STATIC' CHECK (attendance_mode IN ('STATIC', 'DYNAMIC')),
+    static_validity_hours INTEGER DEFAULT 24,
+    dynamic_rotation_seconds INTEGER DEFAULT 30 CHECK (dynamic_rotation_seconds IN (15, 30, 60, 120, 300)),
+    dynamic_grace_seconds INTEGER DEFAULT 10 CHECK (dynamic_grace_seconds IN (0, 5, 10, 15)),
+    auto_checkout_time TIME DEFAULT '23:59:59',
+    require_seat_assignment BOOLEAN DEFAULT false,
+    allow_manual_checkout BOOLEAN DEFAULT true,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 35. Branch QR Codes Table
+CREATE TABLE IF NOT EXISTS branch_qr_codes (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    branch_id UUID NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+    qr_type VARCHAR(20) NOT NULL CHECK (qr_type IN ('STATIC', 'DYNAMIC')),
+    purpose VARCHAR(20) NOT NULL CHECK (purpose IN ('ENTRY', 'EXIT')),
+    token_hash VARCHAR(64) NOT NULL,
+    token_preview VARCHAR(16) NOT NULL,
+    raw_token TEXT,
+    status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'REVOKED', 'EXPIRED')),
+    valid_from TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    valid_until TIMESTAMP WITH TIME ZONE,
+    rotation_interval_seconds INTEGER DEFAULT 30,
+    grace_period_seconds INTEGER DEFAULT 10,
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    revoked_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    revoked_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 36. Attendance Audit Logs Table
+CREATE TABLE IF NOT EXISTS attendance_audit_logs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id UUID REFERENCES branches(id) ON DELETE CASCADE,
+    performed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    action VARCHAR(50) NOT NULL,
+    target_type VARCHAR(50) NOT NULL,
+    target_id VARCHAR(100),
+    details JSONB,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_attendance_sessions_student ON attendance_sessions(student_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_sessions_branch ON attendance_sessions(branch_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_sessions_check_in ON attendance_sessions(check_in_time);
 CREATE INDEX IF NOT EXISTS idx_student_achievements_student ON student_achievements(student_id);
 CREATE INDEX IF NOT EXISTS idx_attendance_analytics_student ON attendance_analytics(student_id);
+CREATE INDEX IF NOT EXISTS idx_branch_qr_codes_lookup ON branch_qr_codes(branch_id, purpose, status);
+CREATE INDEX IF NOT EXISTS idx_branch_qr_codes_token_hash ON branch_qr_codes(token_hash);
+CREATE INDEX IF NOT EXISTS idx_attendance_audit_branch ON attendance_audit_logs(branch_id, created_at DESC);
 `;
 
 export const initializeDatabase = async () => {
-  const client = await pool.connect();
+  const { client, releaseSafely } = await acquireManagedClient('init-db');
+  let initFailed = false;
   try {
-    console.log('Initializing PostgreSQL database schemas...');
+    // Fast path: If database schemas already exist, skip full DDL execution to prevent blocking startup
+    const tableCheck = await client.query(`
+      SELECT EXISTS (
+        SELECT FROM information_schema.tables 
+        WHERE table_schema = 'public' AND table_name = 'tenants'
+      ) as exists;
+    `);
+
+    if (tableCheck.rows[0]?.exists) {
+      console.log('PostgreSQL database schema verified. Ensuring critical performance indexes...');
+      await client.query(`
+        CREATE INDEX IF NOT EXISTS idx_student_subscriptions_student_created ON student_subscriptions(student_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_students_branch_created ON students(branch_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_students_tenant_id ON students(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_branches_tenant_id ON branches(tenant_id);
+        CREATE INDEX IF NOT EXISTS idx_tenants_subdomain ON tenants(subdomain);
+        CREATE INDEX IF NOT EXISTS idx_floors_branch_level ON floors(branch_id, level ASC);
+        CREATE INDEX IF NOT EXISTS idx_shifts_branch_start ON shifts(branch_id, start_time ASC);
+        CREATE INDEX IF NOT EXISTS idx_notifications_user_archived_read ON notifications(user_id, is_archived, is_read, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_notifications_student_archived_read ON notifications(student_id, is_archived, is_read, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_notifications_category ON notifications(category);
+        CREATE INDEX IF NOT EXISTS idx_notifications_priority ON notifications(priority);
+        CREATE INDEX IF NOT EXISTS idx_notification_settings_user ON notification_settings(user_id);
+        CREATE INDEX IF NOT EXISTS idx_notification_settings_student ON notification_settings(student_id);
+        CREATE INDEX IF NOT EXISTS idx_waiting_list_queue ON waiting_list(status, requested_seat_type_id, created_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_waiting_list_student_created ON waiting_list(student_id, created_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS unique_active_student_session ON attendance_sessions (student_id) WHERE check_out_time IS NULL;
+        CREATE INDEX IF NOT EXISTS idx_attendance_sessions_active ON attendance_sessions(student_id, check_out_time) WHERE check_out_time IS NULL;
+
+        -- Branch attendance configurations & QR tables
+        CREATE TABLE IF NOT EXISTS branch_attendance_configs (
+          id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+          branch_id UUID UNIQUE NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+          attendance_mode VARCHAR(20) NOT NULL DEFAULT 'STATIC' CHECK (attendance_mode IN ('STATIC', 'DYNAMIC')),
+          static_validity_hours INTEGER DEFAULT 24,
+          dynamic_rotation_seconds INTEGER DEFAULT 30 CHECK (dynamic_rotation_seconds IN (15, 30, 60, 120, 300)),
+          dynamic_grace_seconds INTEGER DEFAULT 10 CHECK (dynamic_grace_seconds IN (0, 5, 10, 15)),
+          auto_checkout_time TIME DEFAULT '23:59:59',
+          require_seat_assignment BOOLEAN DEFAULT false,
+          allow_manual_checkout BOOLEAN DEFAULT true,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS branch_qr_codes (
+          id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+          branch_id UUID NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+          qr_type VARCHAR(20) NOT NULL CHECK (qr_type IN ('STATIC', 'DYNAMIC')),
+          purpose VARCHAR(20) NOT NULL CHECK (purpose IN ('ENTRY', 'EXIT')),
+          token_hash VARCHAR(64) NOT NULL,
+          token_preview VARCHAR(16) NOT NULL,
+          raw_token TEXT,
+          status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'REVOKED', 'EXPIRED')),
+          valid_from TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          valid_until TIMESTAMP WITH TIME ZONE,
+          rotation_interval_seconds INTEGER DEFAULT 30,
+          grace_period_seconds INTEGER DEFAULT 10,
+          created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+          revoked_by UUID REFERENCES users(id) ON DELETE SET NULL,
+          revoked_at TIMESTAMP WITH TIME ZONE,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS attendance_audit_logs (
+          id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+          tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE,
+          branch_id UUID REFERENCES branches(id) ON DELETE CASCADE,
+          performed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+          action VARCHAR(50) NOT NULL,
+          target_type VARCHAR(50) NOT NULL,
+          target_id VARCHAR(100),
+          details JSONB,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_branch_qr_codes_lookup ON branch_qr_codes(branch_id, purpose, status);
+        CREATE INDEX IF NOT EXISTS idx_branch_qr_codes_token_hash ON branch_qr_codes(token_hash);
+        CREATE INDEX IF NOT EXISTS idx_attendance_audit_branch ON attendance_audit_logs(branch_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_attendance_sessions_branch_checkout ON attendance_sessions(branch_id, check_out_time, check_in_time DESC);
+        CREATE INDEX IF NOT EXISTS idx_branch_attendance_configs_branch ON branch_attendance_configs(branch_id);
+
+        -- Performance optimization indexes (FK joins, status lookups, and financial aggregations)
+        CREATE INDEX IF NOT EXISTS idx_payments_subscription_id ON payments(subscription_id);
+        CREATE INDEX IF NOT EXISTS idx_payments_status_date_amount ON payments(payment_status, payment_date) INCLUDE (amount);
+        CREATE INDEX IF NOT EXISTS idx_subscriptions_status_end_date ON student_subscriptions(status, end_date);
+        CREATE INDEX IF NOT EXISTS idx_students_branch_status ON students(branch_id, status);
+        CREATE INDEX IF NOT EXISTS idx_students_admission_date ON students(admission_date);
+        CREATE INDEX IF NOT EXISTS idx_attendance_branch_checkin ON attendance_sessions(branch_id, check_in_time);
+      `);
+      console.log('Database performance indexes verified successfully.');
+      return;
+    }
+
+    console.log('Initializing fresh PostgreSQL database schemas...');
     await client.query('BEGIN');
     await client.query(SCHEMA_DDL);
     await client.query(`
@@ -487,21 +637,24 @@ export const initializeDatabase = async () => {
     await client.query('CREATE INDEX IF NOT EXISTS idx_seat_allocations_seat ON seat_allocations(seat_id)');
     await client.query('CREATE INDEX IF NOT EXISTS idx_seat_allocations_shift ON seat_allocations(shift_id)');
 
-    const countAllocations = await client.query('SELECT COUNT(*) as count FROM seat_allocations');
-    if (parseInt(countAllocations.rows[0].count) === 0) {
-      console.log('[Migration] Migrating student seat assignments to seat_allocations...');
-      await client.query(`
-        INSERT INTO seat_allocations (student_id, seat_id, shift_id, start_date, status)
-        SELECT id, assigned_seat_id, assigned_shift_id, admission_date, status
-        FROM students
-        WHERE assigned_seat_id IS NOT NULL AND assigned_shift_id IS NOT NULL
-      `);
-      console.log('[Migration] Migrated data successfully.');
-    }
+    await client.query(`
+      INSERT INTO seat_allocations (student_id, seat_id, shift_id, start_date, status)
+      SELECT id, assigned_seat_id, assigned_shift_id, admission_date, 'active'
+      FROM students s
+      WHERE assigned_seat_id IS NOT NULL 
+        AND assigned_shift_id IS NOT NULL 
+        AND status = 'active'
+        AND NOT EXISTS (
+          SELECT 1 FROM seat_allocations sa 
+          WHERE sa.student_id = s.id AND sa.seat_id = s.assigned_seat_id AND sa.status = 'active'
+        )
+    `);
     await client.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255)');
     await client.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS refresh_token VARCHAR(512)');
     await client.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS branch_id UUID REFERENCES branches(id) ON DELETE CASCADE');
+    await client.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS initial_password VARCHAR(255)');
     await client.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS salary DECIMAL(10,2) DEFAULT 0.00');
+    await client.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS shift_type VARCHAR(20) DEFAULT 'day'");
     await client.query('ALTER TABLE student_subscriptions ADD COLUMN IF NOT EXISTS discount_amount DECIMAL(10,2) DEFAULT 0.00');
     await client.query('ALTER TABLE student_subscriptions ADD COLUMN IF NOT EXISTS seat_type_id UUID REFERENCES seat_types(id) ON DELETE SET NULL');
     await client.query('ALTER TABLE salary_payments ADD COLUMN IF NOT EXISTS bonus DECIMAL(10,2) DEFAULT 0.00');
@@ -509,7 +662,6 @@ export const initializeDatabase = async () => {
     await client.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS is_read BOOLEAN DEFAULT false');
     await client.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS type VARCHAR(30) DEFAULT \'info\'');
     await client.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS category VARCHAR(50) DEFAULT \'system\'');
-    await client.query('ALTER TABLE shifts ADD COLUMN IF NOT EXISTS late_threshold_minutes INTEGER DEFAULT 15');
     await client.query('ALTER TABLE shifts ADD COLUMN IF NOT EXISTS early_exit_threshold_minutes INTEGER DEFAULT 15');
     
     // SaaS Notification System Schema Migrations
@@ -525,6 +677,40 @@ export const initializeDatabase = async () => {
     await client.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS read_at TIMESTAMP WITH TIME ZONE DEFAULT NULL');
     await client.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITH TIME ZONE DEFAULT NULL');
     await client.query('ALTER TABLE notifications ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITH TIME ZONE DEFAULT NULL');
+
+    // Commercial Multi-Tenant Schema Enhancements
+    await client.query('ALTER TABLE tenants ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT \'active\'');
+    await client.query('ALTER TABLE tenants ADD COLUMN IF NOT EXISTS contact_email VARCHAR(100)');
+    await client.query('ALTER TABLE tenants ADD COLUMN IF NOT EXISTS contact_phone VARCHAR(15)');
+    await client.query('ALTER TABLE tenants ADD COLUMN IF NOT EXISTS max_branches INTEGER DEFAULT 5');
+    await client.query('ALTER TABLE tenants ADD COLUMN IF NOT EXISTS max_students INTEGER DEFAULT 500');
+    await client.query('ALTER TABLE branches ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT \'active\'');
+
+    await client.query('ALTER TABLE students ADD COLUMN IF NOT EXISTS tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE');
+    await client.query(`
+      UPDATE students s
+      SET tenant_id = b.tenant_id
+      FROM branches b
+      WHERE s.branch_id = b.id AND s.tenant_id IS NULL
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS idx_students_tenant_id ON students(tenant_id)');
+
+    await client.query('ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS tenant_id UUID REFERENCES tenants(id) ON DELETE SET NULL');
+    await client.query('ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS entity_type VARCHAR(50)');
+    await client.query('ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS entity_id UUID');
+    await client.query('ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS user_role VARCHAR(50)');
+    await client.query('CREATE INDEX IF NOT EXISTS idx_audit_logs_tenant ON audit_logs(tenant_id)');
+    
+    // Performance indexes for Dashboard Date-Range & Branch Analytics
+    await client.query('CREATE INDEX IF NOT EXISTS idx_payments_date ON payments(payment_date)');
+    await client.query('CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(payment_status)');
+    await client.query('CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date)');
+    await client.query('CREATE INDEX IF NOT EXISTS idx_expenses_branch ON expenses(branch_id)');
+    await client.query('CREATE INDEX IF NOT EXISTS idx_payslips_date ON payslips(payment_date)');
+    await client.query('CREATE INDEX IF NOT EXISTS idx_payslips_status ON payslips(status)');
+
+    // Ensure all organization admins have standard 'Super Admin' role name
+    await client.query("UPDATE roles SET name = 'Super Admin' WHERE name = 'Client Admin'");
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS scheduled_announcements (
@@ -626,6 +812,7 @@ export const initializeDatabase = async () => {
       { name: 'employee:delete', desc: 'Delete employee accounts', module: 'employee' },
       { name: 'employee:shift_read', desc: 'View staff work shifts and timezones', module: 'employee' },
       { name: 'employee:shift_write', desc: 'Configure staff shift timing rules', module: 'employee' },
+      { name: 'platform:manage', desc: 'Manage multi-tenant platform & organizations', module: 'platform' },
     ];
 
     for (const perm of permissions) {
@@ -633,6 +820,42 @@ export const initializeDatabase = async () => {
         'INSERT INTO permissions (name, description, module) VALUES ($1, $2, $3) ON CONFLICT (name) DO NOTHING',
         [perm.name, perm.desc, perm.module]
       );
+    }
+
+    // Seed Platform Admin System Role & Platform Admin User Account
+    let platformRoleResult = await client.query(
+      "SELECT id FROM roles WHERE tenant_id IS NULL AND name = 'Platform Admin'"
+    );
+    let platformRoleId: string;
+
+    if (platformRoleResult.rows.length === 0) {
+      const insertRole = await client.query(
+        "INSERT INTO roles (tenant_id, name, is_system_role) VALUES (NULL, 'Platform Admin', true) RETURNING id"
+      );
+      platformRoleId = insertRole.rows[0].id;
+      const platformPerm = await client.query("SELECT id FROM permissions WHERE name = 'platform:manage'");
+      if (platformPerm.rows.length > 0) {
+        await client.query(
+          "INSERT INTO role_permissions (role_id, permission_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+          [platformRoleId, platformPerm.rows[0].id]
+        );
+      }
+      console.log(`Created global 'Platform Admin' role with ID: ${platformRoleId}`);
+    } else {
+      platformRoleId = platformRoleResult.rows[0].id;
+    }
+
+    let platformUserResult = await client.query(
+      "SELECT id FROM users WHERE email = 'platform@mylibrary.com'"
+    );
+    if (platformUserResult.rows.length === 0) {
+      const platformPasswordHash = await bcrypt.hash('password123', 10);
+      await client.query(
+        `INSERT INTO users (tenant_id, role_id, name, email, password_hash, mobile, email_verified)
+         VALUES (NULL, $1, 'Platform Administrator', 'platform@mylibrary.com', $2, '+910000000000', true)`,
+        [platformRoleId, platformPasswordHash]
+      );
+      console.log("Seeded default Platform Admin User: platform@mylibrary.com / password123");
     }
 
     // 2. Check if default tenant exists
@@ -782,7 +1005,7 @@ export const initializeDatabase = async () => {
 
     // 7. Setup default Seat Types
     let seatTypeResult = await client.query(
-      "SELECT id FROM seat_types WHERE tenant_id = $1 AND name = 'AC Standard'",
+      "SELECT id FROM seat_types WHERE tenant_id = $1 LIMIT 1",
       [tenantId]
     );
     if (seatTypeResult.rows.length === 0) {
@@ -797,7 +1020,7 @@ export const initializeDatabase = async () => {
 
     // 8. Setup default Shifts
     let shiftResult = await client.query(
-      "SELECT id FROM shifts WHERE branch_id = $1 AND name = 'Morning Shift'",
+      "SELECT id FROM shifts WHERE branch_id = $1 LIMIT 1",
       [branchId]
     );
     if (shiftResult.rows.length === 0) {
@@ -813,7 +1036,7 @@ export const initializeDatabase = async () => {
 
     // 9. Setup default Plans
     let planResult = await client.query(
-      "SELECT id FROM plans WHERE tenant_id = $1 AND name = 'Monthly Gold AC'",
+      "SELECT id FROM plans WHERE tenant_id = $1 LIMIT 1",
       [tenantId]
     );
     if (planResult.rows.length === 0) {
@@ -828,7 +1051,8 @@ export const initializeDatabase = async () => {
 
     // 10. Setup default Student
     let defaultStudentResult = await client.query(
-      "SELECT id FROM students WHERE email = 'student@mylibrary.com'"
+      "SELECT id FROM students WHERE branch_id = $1 LIMIT 1",
+      [branchId]
     );
     if (defaultStudentResult.rows.length === 0) {
       const studentPasswordHash = await bcrypt.hash('password123', 10);
@@ -877,10 +1101,11 @@ export const initializeDatabase = async () => {
 
     console.log('Database seeding completed successfully.');
   } catch (error) {
+    initFailed = true;
     console.error('Error during database initialization/seeding:', error);
     throw error;
   } finally {
-    client.release();
+    releaseSafely(initFailed);
   }
 };
 

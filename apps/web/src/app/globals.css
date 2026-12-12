@@ -6,17 +6,19 @@
   --font-sans: var(--font-inter), sans-serif;
   --font-display: var(--font-outfit), sans-serif;
   
-  --color-primary: hsl(262, 83%, 65%);
-  --color-primary-light: hsl(262, 80%, 50%);
+  --color-primary: var(--primary);
+  --color-primary-light: var(--secondary);
   --color-secondary-bg: var(--secondary-bg);
-  --color-accent-pink: hsl(320, 85%, 65%);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-pink: var(--secondary);
   
-  --color-status-available: hsl(142, 69%, 45%);
-  --color-status-occupied: hsl(346, 84%, 60%);
-  --color-status-reserved: hsl(47, 95%, 55%);
-  --color-status-maintenance: hsl(215, 20%, 35%);
+  --color-status-available: var(--success);
+  --color-status-occupied: var(--danger);
+  --color-status-reserved: var(--warning);
+  --color-status-maintenance: var(--info);
 
-  /* Dynamic theme colors overriding tailwind slate palette */
+  /* Dynamic theme colors overriding tailwind slate palette for Arctic Lagoon */
   --color-slate-950: var(--slate-950);
   --color-slate-900: var(--slate-900);
   --color-slate-850: var(--slate-850);
@@ -28,176 +30,449 @@
   --color-slate-300: var(--slate-300);
   --color-slate-200: var(--slate-200);
   --color-slate-100: var(--slate-100);
+
+  /* Dynamic theme colors overriding tailwind purple palette with Arctic Lagoon */
+  --color-purple-50: var(--purple-50);
+  --color-purple-100: var(--purple-100);
+  --color-purple-200: var(--purple-200);
+  --color-purple-300: var(--purple-300);
+  --color-purple-400: var(--purple-400);
+  --color-purple-500: var(--purple-500);
+  --color-purple-600: var(--purple-600);
+  --color-purple-700: var(--purple-700);
+  --color-purple-800: var(--purple-800);
+  --color-purple-900: var(--purple-900);
+  --color-purple-950: var(--purple-950);
 }
 
 :root {
-  /* SaaS Light Theme Colors */
-  --background: hsl(210, 20%, 98%);  /* #F8FAFC */
-  --foreground: hsl(221, 39%, 11%);  /* #111827 */
+  color-scheme: light;
+  /* =========================================================
+     Arctic Lagoon — Light Mode Tokens
+     ========================================================= */
+  --primary: #123D43;          /* Deep petrol */
+  --secondary: #187F83;        /* Ocean teal */
+  --accent: #53D6D0;           /* Glacier cyan */
+  --accent-soft: #D8F0EC;      /* Soft icy mint */
   
-  --slate-950: hsl(210, 20%, 98%);   /* Main Background #F8FAFC */
-  --slate-900: hsl(0, 0%, 100%);     /* Card Background #FFFFFF */
-  --slate-850: hsl(210, 40%, 96%);   /* Subtle hover/element bg #F1F5F9 */
-  --slate-800: hsl(220, 13%, 91%);   /* Borders #E5E7EB */
-  --slate-700: hsl(210, 30%, 82%);
-  --slate-600: hsl(215, 16%, 50%);
-  --slate-500: hsl(215, 14%, 46%);   /* Muted text #6B7280 */
-  --slate-400: hsl(215, 14%, 40%);
-  --slate-300: hsl(215, 16%, 34%);   /* Secondary text #4B5563 */
-  --slate-200: hsl(221, 39%, 11%);   /* Primary text #111827 */
-  --slate-100: hsl(221, 39%, 11%);   /* Primary text #111827 */
+  --background: #F4F8F5;       /* Main porcelain background */
+  --secondary-bg: #EDF4F2;     /* Secondary soft teal surface */
+  --sidebar-bg: #FFFFFF;       /* Crisp white sidebar matching light mockup */
+  --sidebar-text: #172C30;
+  --sidebar-active-bg: #D8F0EC;
+  --sidebar-active-text: #123D43;
   
-  --text-white: hsl(221, 39%, 11%);  /* Headings map to dark slate */
-  --text-black: hsl(0, 0%, 100%);
+  --surface: #FFFFFF;          /* Pure white cards */
+  --surface-secondary: #EDF4F2;
+  --surface-elevated: #FFFFFF;
   
-  --secondary-bg: hsl(210, 40%, 96%); /* Light sidebar/subtle layout bg */
-}
+  --text-primary: #172C30;     /* High-contrast deep petrol */
+  --text-secondary: #526A6D;   /* Readable medium petrol gray */
+  --text-muted: #718589;       /* Accessible subtle petrol gray */
+  --border: #DCE8E5;           /* Porcelain neutral border */
+  --border-subtle: #E8F1EF;
+  --border-focus: #187F83;
 
-/* Scoped selector to safely map text-white to dark text in Light Mode without altering bg-white background */
-:root .text-white,
-:root svg.text-white {
-  color: var(--foreground) !important;
+  --success: #16866B;          /* Forest mint */
+  --warning: #B77932;          /* Warm golden amber */
+  --danger: #C65353;           /* Coral crimson */
+  --info: #327CA6;             /* Glacier blue */
+
+  /* Semantic Slate Mapping for existing components */
+  --slate-950: #F4F8F5;        /* Main page background */
+  --slate-900: #FFFFFF;        /* Card surface */
+  --slate-850: #EDF4F2;        /* Secondary surface / soft hover */
+  --slate-800: #DCE8E5;        /* Default borders */
+  --slate-700: #C8DCD8;        /* Divider / secondary border */
+  --slate-600: #526A6D;        /* Secondary text / icon */
+  --slate-500: #718589;        /* Muted text */
+  --slate-400: #526A6D;        /* Readable secondary text */
+  --slate-300: #526A6D;        /* Readable secondary text */
+  --slate-200: #EDF4F2;        /* Soft pill / background */
+  --slate-100: #172C30;        /* In light mode, maps to primary dark text */
+  
+  /* Purple palette mapped to Arctic Lagoon */
+  --purple-50: #EDF4F2;        /* Soft icy surface */
+  --purple-100: #D8F0EC;       /* Accent soft mint */
+  --purple-200: #DCE8E5;       /* Neutral border */
+  --purple-300: #38B9B1;       /* Medium cyan */
+  --purple-400: #187F83;       /* Ocean teal */
+  --purple-500: #187F83;       /* Ocean teal */
+  --purple-600: #123D43;       /* Primary deep petrol */
+  --purple-700: #123D43;       /* Primary deep petrol */
+  --purple-800: #123D43;       /* Primary deep petrol */
+  --purple-900: #172C30;       /* Primary text */
+  --purple-950: #EDF4F2;       /* Light surface */
+
+  --text-white: #172C30;       /* Headings map to high-contrast dark text */
+  --text-black: #FFFFFF;
 }
 
 .dark {
-  /* SaaS Dark Theme Colors */
-  --background: hsl(222, 47%, 11%);  /* #0F172A */
-  --foreground: hsl(210, 20%, 98%);  /* #F8FAFC */
+  color-scheme: dark;
+  /* =========================================================
+     Arctic Lagoon — Dark Mode Tokens
+     ========================================================= */
+  --primary: #53D6D0;          /* Glacier cyan */
+  --secondary: #38B9B1;        /* Bright teal */
+  --accent: #53D6D0;           /* Glacier cyan */
+  --accent-soft: #285A5B;      /* Muted deep teal accent */
   
-  --slate-950: hsl(222, 47%, 11%);   /* Main Background #0F172A */
-  --slate-900: hsl(217, 33%, 17%);   /* Card Background #1E293B */
-  --slate-850: hsl(217, 30%, 13%);
-  --slate-800: hsl(215, 25%, 27%);   /* Borders #334155 */
-  --slate-700: hsl(215, 25%, 35%);
-  --slate-600: hsl(215, 16%, 47%);
-  --slate-500: hsl(215, 20%, 65%);   /* Muted text #94A3B8 */
-  --slate-400: hsl(218, 22%, 75%);
-  --slate-300: hsl(218, 22%, 80%);   /* Secondary text #CBD5E1 */
-  --slate-200: hsl(210, 20%, 94%);
-  --slate-100: hsl(210, 20%, 98%);   /* Primary text #F8FAFC */
+  --background: #101F25;       /* Primary dark ocean petrol */
+  --secondary-bg: #14282E;     /* Secondary dark petrol */
+  --sidebar-bg: #0B1B20;       /* Deepest petrol night sidebar */
+  --sidebar-text: #EDF7F5;
+  --sidebar-active-bg: #53D6D0;
+  --sidebar-active-text: #0B1B20;
+
+  --surface: #193138;          /* Elevated card surface */
+  --surface-secondary: #203A41;
+  --surface-elevated: #203A41;
   
-  --text-white: hsl(0, 0%, 100%);
-  --text-black: hsl(0, 0%, 0%);
+  --text-primary: #EDF7F5;     /* Crisp light mint-white */
+  --text-secondary: #B4CAC7;   /* Soft icy cyan text */
+  --text-muted: #91AAA7;       /* Muted icy teal text */
+  --border: #315057;           /* Subtle teal border */
+  --border-subtle: #243D43;
+  --border-focus: #53D6D0;
+
+  --success: #50C7A1;          /* Vibrant mint green */
+  --warning: #E5B16A;          /* Golden amber */
+  --danger: #F08080;           /* Light coral */
+  --info: #72BCE0;             /* Sky glacier */
+
+  /* Semantic Slate Mapping for existing components */
+  --slate-950: #101F25;        /* Main dark background */
+  --slate-900: #193138;        /* Card surface */
+  --slate-850: #14282E;        /* Secondary background */
+  --slate-800: #315057;        /* Borders */
+  --slate-700: #3D6169;        /* Divider / border */
+  --slate-600: #7A9C98;        /* Subtle border / icons */
+  --slate-500: #91AAA7;        /* Muted text */
+  --slate-400: #B4CAC7;        /* Secondary text */
+  --slate-300: #B4CAC7;        /* Secondary text */
+  --slate-200: #203A41;        /* Elevated surface */
+  --slate-100: #EDF7F5;        /* Primary text in dark mode */
   
-  --secondary-bg: hsl(217, 33%, 17%); /* Dark sidebar bg */
+  /* Purple palette mapped to Arctic Lagoon */
+  --purple-50: #203A41;        /* Elevated dark surface */
+  --purple-100: #285A5B;       /* Soft dark accent */
+  --purple-200: #315057;       /* Dark border */
+  --purple-300: #38B9B1;       /* Secondary accent */
+  --purple-400: #53D6D0;       /* Glacier cyan */
+  --purple-500: #53D6D0;       /* Glacier cyan */
+  --purple-600: #53D6D0;       /* Glacier cyan */
+  --purple-700: #EDF7F5;       /* Primary light text */
+  --purple-800: #EDF7F5;       /* Primary light text */
+  --purple-900: #14282E;       /* Deep petrol */
+  --purple-950: #101F25;       /* Dark background */
+
+  --text-white: #EDF7F5;
+  --text-black: #101F25;
 }
 
 body {
   background-color: var(--background);
-  color: var(--foreground);
+  color: var(--text-primary);
   font-family: var(--font-sans);
+  min-height: 100vh;
 }
 
-/* Scoped transition logic to animate theme transitions cleanly */
-body, aside, header, main, div, button, input, select, textarea, table, th, td, span, a, p, h1, h2, h3, h4, h5, h6 {
-  transition-property: background-color, border-color, text-decoration-color, fill, stroke, color, box-shadow;
+/* =========================================================
+   Text Readability & Contrast Safeguards (Highest Priority)
+   ========================================================= */
+
+/* Ensure text-white is mapped to dark text on light backgrounds, EXCEPT on solid buttons, sidebar, and dark modals */
+:root:not(.dark) .text-white:not(
+  aside,
+  aside *,
+  [class*="bg-primary"],
+  [class*="bg-primary"] *,
+  [class*="bg-[#123D43]"],
+  [class*="bg-[#123D43]"] *,
+  [class*="bg-[#187F83]"],
+  [class*="bg-[#187F83]"] *,
+  [class*="bg-emerald-"],
+  [class*="bg-emerald-"] *,
+  [class*="bg-rose-"],
+  [class*="bg-rose-"] *,
+  [class*="bg-red-"],
+  [class*="bg-red-"] *,
+  [class*="bg-teal-"],
+  [class*="bg-teal-"] *,
+  [class*="bg-purple-600"],
+  [class*="bg-purple-600"] *,
+  [class*="bg-indigo-600"],
+  [class*="bg-indigo-600"] *,
+  [class*="from-primary"],
+  [class*="from-primary"] *,
+  button[class*="from-"],
+  button[class*="from-"] *,
+  button[class*="bg-"],
+  button[class*="bg-"] *,
+  .badge-solid,
+  .badge-solid *,
+  .chart-tooltip,
+  .chart-tooltip *
+),
+:root:not(.dark) svg.text-white:not(
+  aside,
+  aside *,
+  button[class*="bg-"] *,
+  [class*="bg-primary"] *,
+  [class*="bg-[#123D43]"] *,
+  [class*="bg-[#187F83]"] *,
+  [class*="bg-purple-600"] *
+) {
+  color: #172C30 !important;
+}
+
+/* Text slate overrides for crystal-clear readability */
+:root:not(.dark) .text-slate-900,
+:root:not(.dark) .text-slate-800 {
+  color: #172C30 !important;
+}
+:root:not(.dark) .text-slate-700,
+:root:not(.dark) .text-slate-600,
+:root:not(.dark) .text-slate-500 {
+  color: #526A6D !important;
+}
+:root:not(.dark) .text-slate-400 {
+  color: #718589 !important;
+}
+
+.dark .text-slate-900,
+.dark .text-slate-800,
+.dark .text-slate-700,
+.dark .text-slate-100 {
+  color: #EDF7F5 !important;
+}
+.dark .text-slate-600,
+.dark .text-slate-500,
+.dark .text-slate-400,
+.dark .text-slate-300 {
+  color: #B4CAC7 !important;
+}
+
+/* Sidebar Styling & Protection */
+aside {
+  background-color: var(--sidebar-bg) !important;
+  color: var(--sidebar-text) !important;
+}
+.dark aside a:not([class*="bg-"]),
+.dark aside button:not([class*="bg-"]) {
+  color: rgba(237, 247, 245, 0.85) !important;
+}
+.dark aside a:hover:not([class*="bg-"]),
+.dark aside button:hover:not([class*="bg-"]) {
+  color: #FFFFFF !important;
+}
+
+/* Active navigation pill styling in Arctic Lagoon */
+.arctic-nav-active {
+  background: linear-gradient(135deg, #53D6D0 0%, #38B9B1 100%) !important;
+  color: #123D43 !important;
+  font-weight: 800 !important;
+  box-shadow: 0 4px 14px rgba(83, 214, 208, 0.28) !important;
+}
+.arctic-nav-active * {
+  color: #123D43 !important;
+}
+
+/* Form inputs & dropdowns */
+input, select, textarea {
+  background-color: var(--surface);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+input::placeholder, textarea::placeholder {
+  color: var(--text-muted);
+}
+input:focus, select:focus, textarea:focus {
+  border-color: var(--border-focus);
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(83, 214, 208, 0.2);
+}
+
+/* Subtle enterprise shadows */
+.shadow-arctic {
+  box-shadow: 0 1px 3px 0 rgba(18, 61, 67, 0.04), 0 1px 2px -1px rgba(18, 61, 67, 0.04);
+}
+.shadow-arctic-md {
+  box-shadow: 0 4px 6px -1px rgba(18, 61, 67, 0.06), 0 2px 4px -2px rgba(18, 61, 67, 0.04);
+}
+.shadow-arctic-lg {
+  box-shadow: 0 10px 15px -3px rgba(18, 61, 67, 0.08), 0 4px 6px -4px rgba(18, 61, 67, 0.04);
+}
+
+.dark .shadow-arctic,
+.dark .shadow-arctic-md,
+.dark .shadow-arctic-lg {
+  box-shadow: 0 4px 16px -2px rgba(0, 0, 0, 0.4), 0 2px 4px -2px rgba(0, 0, 0, 0.3);
+}
+
+/* Chart tooltips */
+.chart-tooltip {
+  background-color: var(--surface-secondary) !important;
+  border: 1px solid var(--border) !important;
+  color: var(--text-primary) !important;
+  border-radius: 0.75rem !important;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2) !important;
+  padding: 0.75rem 1rem !important;
+}
+.chart-tooltip .tooltip-label {
+  color: var(--text-secondary) !important;
+  font-weight: 600 !important;
+  font-size: 0.75rem !important;
+}
+.chart-tooltip .tooltip-value {
+  color: var(--text-primary) !important;
+  font-weight: 700 !important;
+  font-size: 0.875rem !important;
+}
+
+/* Clean Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--slate-700);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--slate-600);
+}
+
+/* Table styling safeguards */
+table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+table th {
+  background-color: var(--secondary-bg) !important;
+  color: var(--text-secondary) !important;
+  font-weight: 700 !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.05em !important;
+  white-space: nowrap !important;
+}
+table thead tr th:first-child {
+  border-top-left-radius: 1rem;
+  border-bottom-left-radius: 1rem;
+}
+table thead tr th:last-child {
+  border-top-right-radius: 1rem;
+  border-bottom-right-radius: 1rem;
+}
+table td {
+  border-bottom: 1px solid var(--border) !important;
+  color: var(--text-primary);
+}
+table tbody tr:hover {
+  background-color: var(--surface-secondary) !important;
+}
+
+/* Smooth transitions */
+body, header, main, input, select, textarea, table, th, td, p, h1, h2, h3, h4, h5, h6 {
+  transition-property: background-color, border-color, color, box-shadow;
   transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-  transition-duration: 250ms;
+  transition-duration: 200ms;
 }
 
-/* Dampen and clean glowing shadows in light mode to SaaS standards */
-:root .shadow-lg,
-:root [class*="shadow-[0_"],
-:root [class*="shadow-lg"] {
-  box-shadow: 0 4px 12px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.05) !important;
+/* Sidebar Smooth Slow Transitions */
+.sidebar-animated {
+  transition: width 800ms cubic-bezier(0.25, 1, 0.5, 1),
+              transform 800ms cubic-bezier(0.25, 1, 0.5, 1) !important;
+  will-change: width, transform;
 }
 
-:root .shadow-xl,
-:root .shadow-2xl,
-:root [class*="shadow-[0_20px_"],
-:root [class*="shadow-[0_10px_"] {
-  box-shadow: 0 10px 20px -10px rgba(17, 24, 39, 0.08), 0 4px 6px -4px rgba(17, 24, 39, 0.03) !important;
+.sidebar-content-animated {
+  transition: opacity 800ms cubic-bezier(0.25, 1, 0.5, 1),
+              max-width 800ms cubic-bezier(0.25, 1, 0.5, 1),
+              margin 800ms cubic-bezier(0.25, 1, 0.5, 1),
+              padding 800ms cubic-bezier(0.25, 1, 0.5, 1) !important;
 }
 
-/* Force white text/icons on solid primary/status elements in both themes */
-.bg-primary,
-.bg-primary-light,
-.bg-emerald-500,
-.bg-red-500,
-.bg-amber-500,
-[class*="from-primary"]:not([class*="/"]):not([class*="-bg"]),
-[class*="from-red-"]:not([class*="/"]),
-[class*="from-emerald-"]:not([class*="/"]) {
-  --color-white: #ffffff !important;
-  color: #ffffff !important;
+.workspace-animated {
+  transition: margin 800ms cubic-bezier(0.25, 1, 0.5, 1),
+              padding 800ms cubic-bezier(0.25, 1, 0.5, 1),
+              width 800ms cubic-bezier(0.25, 1, 0.5, 1) !important;
 }
 
-.bg-primary .text-white,
-.bg-primary svg,
-[class*="from-primary"]:not([class*="/"]) .text-white,
-[class*="from-primary"]:not([class*="/"]) svg,
-[class*="from-red-"]:not([class*="/"]) .text-white,
-[class*="from-red-"]:not([class*="/"]) svg,
-[class*="from-emerald-"]:not([class*="/"]) .text-white,
-[class*="from-emerald-"]:not([class*="/"]) svg,
-.bg-emerald-500 .text-white,
-.bg-emerald-500 svg,
-.bg-red-500 .text-white,
-.bg-red-500 svg {
-  --color-white: #ffffff !important;
-  color: #ffffff !important;
+/* Position Next.js dev indicators and portals at bottom-right away from sidebar footer */
+nextjs-portal,
+[data-nextjs-toast],
+[data-nextjs-dev-overlay] {
+  left: auto !important;
+  right: 16px !important;
+  bottom: 16px !important;
+}
+
+/* Receipt table & Print A4/A5 Layout */
+#studynest-print-root {
+  display: none;
+}
+
+.studynest-receipt-table thead tr th:first-child,
+.studynest-receipt-table thead tr th:last-child {
+  border-radius: 0 !important;
+}
+
+.studynest-receipt-table tbody tr:hover {
+  background-color: transparent !important;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #172d35 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    min-height: auto !important;
+    height: auto !important;
+    display: block !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body > :not(#studynest-print-root) {
+    display: none !important;
+  }
+
+  #studynest-print-root {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .studynest-receipt-doc {
+    max-width: 680px !important;
+    margin: 0 auto !important;
+    box-shadow: none !important;
+    border: 1px solid #dcebe6 !important;
+  }
+
+  .studynest-no-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
 }
 
 h1, h2, h3, h4, h5, h6 {
   font-family: var(--font-display);
 }
-
-/* Digital Membership Card Custom Theme-Aware Classes */
-.digital-card-container {
-  background-color: #ffffff;
-  border-color: var(--slate-800);
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
-}
-.dark .digital-card-container {
-  background-color: #0B0F19;
-  border-color: #1E293B;
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
-}
-.digital-card-container:hover {
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.15);
-}
-.dark .digital-card-container:hover {
-  box-shadow: 0 25px 50px -12px rgba(168, 85, 247, 0.2);
-}
-
-.digital-card-header {
-  background-image: linear-gradient(to right, hsla(262, 83%, 65%, 0.15), rgba(255, 255, 255, 0.8), hsla(320, 85%, 65%, 0.15));
-  border-bottom: 1px solid var(--slate-800);
-}
-.dark .digital-card-header {
-  background-image: linear-gradient(to right, hsla(262, 83%, 65%, 0.35), rgba(11, 15, 25, 0.9), hsla(320, 85%, 65%, 0.25));
-  border-bottom: 1px solid #1E293B;
-}
-
-.digital-card-profile-img {
-  border: 1px solid #ffffff;
-}
-.dark .digital-card-profile-img {
-  border: 1px solid #0B0F19;
-}
-
-.digital-card-status-dot {
-  border: 2px solid #ffffff;
-}
-.dark .digital-card-status-dot {
-  border: 2px solid #0B0F19;
-}
-
-.digital-card-qr-container {
-  border: 1px solid var(--slate-800);
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
-}
-.dark .digital-card-qr-container {
-  border: 1px solid #1E293B;
-  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
-}
-
-@keyframes wiggle {
-  0%, 100% { transform: rotate(0deg); }
-  15% { transform: rotate(-15deg); }
-  30% { transform: rotate(12deg); }
-  45% { transform: rotate(-10deg); }
-  60% { transform: rotate(8deg); }
-  75% { transform: rotate(-4deg); }
-}
-

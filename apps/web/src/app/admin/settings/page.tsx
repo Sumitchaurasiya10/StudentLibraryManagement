@@ -160,9 +160,7 @@ export default function SettingsPage() {
     priority: 'medium' as 'high' | 'medium' | 'low',
   });
 
-  const displayRoles = user?.role === 'Branch Admin'
-    ? roles.filter(r => r.name !== 'Super Admin' && r.name !== 'Branch Admin')
-    : roles.filter(r => r.name !== 'Super Admin');
+  const displayRoles = roles.filter(r => r.name !== 'Platform Admin' && r.name !== 'Student' && (user?.role === 'Branch Admin' ? (r.name !== 'Super Admin' && r.name !== 'Branch Admin') : r.name !== 'Super Admin'));
 
   const filteredPermissions = permissions.filter(p => {
     if (searchPermission) {
@@ -753,7 +751,7 @@ export default function SettingsPage() {
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
-              <h3 className="text-lg font-bold text-white">Dynamic Role-Based Access Control (RBAC)</h3>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">Dynamic Role-Based Access Control (RBAC)</h3>
               <p className="text-xs text-slate-400">Define employee roles and assign dynamic modular permission scopes</p>
             </div>
             
@@ -792,7 +790,7 @@ export default function SettingsPage() {
                   {displayRoles.map((r) => (
                     <th key={r.id} className="pb-4 text-center w-32 truncate max-w-[120px]" title={r.name}>
                       <div className="flex flex-col items-center justify-center gap-1.5">
-                        <span className="font-bold text-white">{r.name}</span>
+                        <span className="font-bold text-slate-900 dark:text-white">{r.name}</span>
                         {((user?.role === 'Branch Admin' && !r.is_system_role) ||
                           (user?.role !== 'Branch Admin' && r.name !== 'Super Admin')) && (
                           <div className="flex items-center justify-center gap-1.5 mt-1">
@@ -823,7 +821,7 @@ export default function SettingsPage() {
                 {filteredPermissions.map((p) => (
                   <tr key={p.id} className="hover:bg-white/2 transition-colors">
                      <td className="py-4">
-                      <div className="font-bold text-white">{getPermissionLabel(p.name)}</div>
+                      <div className="font-bold text-slate-900 dark:text-white">{getPermissionLabel(p.name)}</div>
                       <div className="text-[10px] text-slate-500 font-semibold uppercase mt-0.5">{getPermissionModule(p.name)}</div>
                     </td>
                     {/* Super Admin (Always has all permissions) */}
@@ -870,15 +868,15 @@ export default function SettingsPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
             <div className="p-5 rounded-2xl bg-slate-900/40 border border-white/5 shadow-xl backdrop-blur-md">
               <span className="text-xs font-semibold text-slate-400 uppercase">Other Expenses</span>
-              <h3 className="text-2xl font-black text-white pt-2">₹{calculateOtherExpenses().toLocaleString('en-IN')}</h3>
+              <h3 className="text-2xl font-black text-slate-900 dark:text-white pt-2">₹{calculateOtherExpenses().toLocaleString('en-IN')}</h3>
             </div>
             <div className="p-5 rounded-2xl bg-slate-900/40 border border-white/5 shadow-xl backdrop-blur-md">
               <span className="text-xs font-semibold text-slate-400 uppercase">Payroll Expenses</span>
-              <h3 className="text-2xl font-black text-white pt-2">₹{calculatePayrollExpenses().toLocaleString('en-IN')}</h3>
+              <h3 className="text-2xl font-black text-slate-900 dark:text-white pt-2">₹{calculatePayrollExpenses().toLocaleString('en-IN')}</h3>
             </div>
             <div className="p-5 rounded-2xl bg-slate-900/40 border border-white/5 shadow-xl backdrop-blur-md">
               <span className="text-xs font-semibold text-slate-400 uppercase">Total Expenses</span>
-              <h3 className="text-2xl font-black text-white pt-2">₹{(calculateOtherExpenses() + calculatePayrollExpenses()).toLocaleString('en-IN')}</h3>
+              <h3 className="text-2xl font-black text-slate-900 dark:text-white pt-2">₹{(calculateOtherExpenses() + calculatePayrollExpenses()).toLocaleString('en-IN')}</h3>
             </div>
             <div className="p-5 rounded-2xl bg-slate-900/40 border border-white/5 shadow-xl backdrop-blur-md flex flex-col justify-between">
               <div>
@@ -953,7 +951,7 @@ export default function SettingsPage() {
               <tbody className="divide-y divide-white/5 text-sm">
                 {filteredExpenses.map((exp) => (
                   <tr key={exp.id} className="hover:bg-white/2 transition-colors">
-                    <td className="py-4 font-bold text-white">{exp.category}</td>
+                    <td className="py-4 font-bold text-slate-900 dark:text-white">{exp.category}</td>
                     <td className="py-4 font-bold text-red-400">₹{Number(exp.amount).toLocaleString()}</td>
                     <td className="py-4 text-slate-300">{exp.expense_date.split('T')[0]}</td>
                     <td className="py-4 text-slate-400 max-w-[250px] truncate" title={exp.remarks || ''}>{exp.remarks || '—'}</td>
@@ -961,7 +959,7 @@ export default function SettingsPage() {
                     <td className="py-4 text-right">
                       <button
                         onClick={() => handleDeleteExpense(exp.id)}
-                        className="p-1.5 rounded-lg bg-red-950/20 border border-red-500/10 text-red-400 hover:bg-red-950/40 transition-all cursor-pointer"
+                        className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 hover:text-rose-600 dark:text-rose-400 dark:hover:bg-rose-500/20 transition-all cursor-pointer"
                         title="Delete Log"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -985,7 +983,7 @@ export default function SettingsPage() {
       {/* 4. Tab Panel: Announcements trigger */}
       {activeTab === 'notifications' && (
         <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl backdrop-blur-md max-w-2xl">
-          <h3 className="text-lg font-bold text-white mb-2 flex items-center gap-2">
+          <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2 flex items-center gap-2">
             <Send className="w-5 h-5 text-primary" /> Send Bulletins & Announcements
           </h3>
           <p className="text-xs text-slate-400 mb-6">Dispatch instant messages or fee payment reminders to targeted student scopes or staff</p>
@@ -1163,7 +1161,7 @@ export default function SettingsPage() {
           <div onClick={closeRoleModal} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-xl bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Lock className="w-5 h-5 text-primary" /> {editRoleId ? 'Edit Custom Role' : 'Create Custom Role'}
               </h3>
               <p className="text-xs text-slate-400 mt-1">
@@ -1244,7 +1242,7 @@ export default function SettingsPage() {
           <div onClick={() => setShowExpenseModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-md bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <IndianRupee className="w-5 h-5 text-primary" /> Log Expense
               </h3>
               <p className="text-xs text-slate-400 mt-1">Record library maintenance, salary, or repair overheads</p>
@@ -1351,7 +1349,7 @@ export default function SettingsPage() {
               <div>
                 <div className="flex justify-between items-center mb-6">
                   <div>
-                    <h4 className="text-sm font-bold text-white uppercase tracking-wider">Floor Levels</h4>
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">Floor Levels</h4>
                     <p className="text-[10px] text-slate-400 mt-0.5">Define physical levels</p>
                   </div>
                   <button
@@ -1367,7 +1365,7 @@ export default function SettingsPage() {
                   {floors.map((f) => (
                     <div key={f.id} className="p-3 rounded-xl bg-white/3 border border-white/5 flex items-center justify-between hover:bg-white/5 transition-colors">
                       <div className="flex flex-col">
-                        <span className="text-xs font-bold text-white">{f.name}</span>
+                        <span className="text-xs font-bold text-slate-900 dark:text-white">{f.name}</span>
                         <span className="text-[10px] text-slate-400 font-semibold">Level {f.level}</span>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -1380,7 +1378,7 @@ export default function SettingsPage() {
                         </button>
                         <button
                           onClick={() => handleDeleteFloor(f.id, f.name)}
-                          className="p-1 rounded bg-red-950/20 border border-red-500/10 text-red-400 hover:bg-red-950/40 cursor-pointer"
+                          className="p-1 rounded text-rose-500 hover:bg-rose-50 hover:text-rose-600 dark:text-rose-400 dark:hover:bg-rose-500/20 cursor-pointer transition-all"
                           title="Delete Floor"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1400,7 +1398,7 @@ export default function SettingsPage() {
               <div>
                 <div className="flex justify-between items-center mb-6">
                   <div>
-                    <h4 className="text-sm font-bold text-white uppercase tracking-wider">Study Rooms</h4>
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">Study Rooms</h4>
                     <p className="text-[10px] text-slate-400 mt-0.5">Configure study room zones</p>
                   </div>
                   <button
@@ -1419,7 +1417,7 @@ export default function SettingsPage() {
                     return (
                       <div key={r.id} className="p-3 rounded-xl bg-white/3 border border-white/5 flex items-center justify-between hover:bg-white/5 transition-colors">
                         <div className="flex flex-col">
-                          <span className="text-xs font-bold text-white">{r.name}</span>
+                          <span className="text-xs font-bold text-slate-900 dark:text-white">{r.name}</span>
                           <span className="text-[10px] text-slate-400 font-semibold">{floor ? floor.name : 'Unknown Floor'}</span>
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -1432,7 +1430,7 @@ export default function SettingsPage() {
                           </button>
                           <button
                             onClick={() => handleDeleteRoom(r.id, r.name)}
-                            className="p-1 rounded bg-red-950/20 border border-red-500/10 text-red-400 hover:bg-red-950/40 cursor-pointer"
+                            className="p-1 rounded text-rose-500 hover:bg-rose-50 hover:text-rose-600 dark:text-rose-400 dark:hover:bg-rose-500/20 cursor-pointer transition-all"
                             title="Delete Room"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1455,7 +1453,7 @@ export default function SettingsPage() {
               <div>
                 <div className="flex justify-between items-center mb-6">
                   <div>
-                    <h4 className="text-sm font-bold text-white uppercase tracking-wider">Shift Schedules</h4>
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">Shift Schedules</h4>
                     <p className="text-[10px] text-slate-400 mt-0.5">Operate study shifts</p>
                   </div>
                   <button
@@ -1484,7 +1482,7 @@ export default function SettingsPage() {
                     return (
                       <div key={s.id} className="p-3 rounded-xl bg-white/3 border border-white/5 flex items-center justify-between hover:bg-white/5 transition-colors">
                         <div className="flex flex-col">
-                          <span className="text-xs font-bold text-white">{s.name}</span>
+                          <span className="text-xs font-bold text-slate-900 dark:text-white">{s.name}</span>
                           <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
                             {formatDisplayTime(s.start_time)} - {formatDisplayTime(s.end_time)}
                           </span>
@@ -1499,7 +1497,7 @@ export default function SettingsPage() {
                           </button>
                           <button
                             onClick={() => handleDeleteShift(s.id, s.name)}
-                            className="p-1 rounded bg-red-950/20 border border-red-500/10 text-red-400 hover:bg-red-950/40 cursor-pointer"
+                            className="p-1 rounded text-rose-500 hover:bg-rose-50 hover:text-rose-600 dark:text-rose-400 dark:hover:bg-rose-500/20 cursor-pointer transition-all"
                             title="Delete Shift"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1528,7 +1526,7 @@ export default function SettingsPage() {
           <div onClick={() => setShowFloorModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-md bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Building className="w-5 h-5 text-primary" /> {editFloorId ? 'Edit Floor Level' : 'Add Floor Level'}
               </h3>
               <p className="text-xs text-slate-400 mt-1">Configure floor ordering and descriptive name</p>
@@ -1586,7 +1584,7 @@ export default function SettingsPage() {
           <div onClick={() => setShowRoomModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-md bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Building className="w-5 h-5 text-primary" /> {editRoomId ? 'Edit Study Room' : 'Add Study Room'}
               </h3>
               <p className="text-xs text-slate-400 mt-1">Configure study room name and physical floor layout</p>
@@ -1641,7 +1639,7 @@ export default function SettingsPage() {
           <div onClick={() => setShowShiftModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
           <div className="relative w-full max-w-md bg-slate-900 border border-white/10 rounded-3xl p-6 shadow-2xl space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <CalendarRange className="w-5 h-5 text-primary" /> {editShiftId ? 'Edit Shift Timings' : 'Add Shift Timings'}
               </h3>
               <p className="text-xs text-slate-400 mt-1">Set operational hours for student library access slots</p>
@@ -1708,7 +1706,7 @@ export default function SettingsPage() {
         <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl backdrop-blur-md space-y-6">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <div>
-              <h3 className="text-lg font-bold text-white">Complaints Management Desk</h3>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">Complaints Management Desk</h3>
               <p className="text-xs text-slate-400">Review student grievances and record resolution remarks</p>
             </div>
             
@@ -1760,7 +1758,7 @@ export default function SettingsPage() {
                 {filteredComplaints.map((c) => (
                   <tr key={c.id} className="hover:bg-white/2 transition-colors">
                     <td className="py-3 px-2">
-                      <p className="font-bold text-white">{c.student_name}</p>
+                      <p className="font-bold text-slate-900 dark:text-white">{c.student_name}</p>
                       <p className="text-[10px] text-slate-500">{c.student_id_card}</p>
                     </td>
                     <td className="py-3 px-2 font-semibold">{c.title}</td>
@@ -1810,7 +1808,7 @@ export default function SettingsPage() {
       {activeTab === 'employeeShifts' && (
         <div className="space-y-6 animate-fade-in">
           <div>
-            <h2 className="text-xl font-bold text-white flex items-center gap-2">
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <CalendarRange className="w-5 h-5 text-primary" />
               Staff Shift Timings & Configurations
             </h2>
@@ -1840,7 +1838,7 @@ export default function SettingsPage() {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
                 {/* Day Shift Timing */}
                 <div className="p-4 rounded-2xl bg-white/2 border border-white/5 space-y-4">
-                  <h3 className="text-xs font-bold text-white uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
                     Day Shift
                   </h3>
@@ -1870,7 +1868,7 @@ export default function SettingsPage() {
 
                 {/* Night Shift Timing */}
                 <div className="p-4 rounded-2xl bg-white/2 border border-white/5 space-y-4">
-                  <h3 className="text-xs font-bold text-white uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider text-indigo-400 flex items-center gap-1.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-400" />
                     Night Shift
                   </h3>
@@ -1925,7 +1923,7 @@ export default function SettingsPage() {
               <X className="w-5 h-5" />
             </button>
             <div>
-              <h3 className="text-lg font-bold text-white">Resolve Grievance Ticket</h3>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">Resolve Grievance Ticket</h3>
               <p className="text-xs text-slate-400 mt-1">
                 Student: {selectedComplaint.student_name} ({selectedComplaint.student_id_card})
               </p>

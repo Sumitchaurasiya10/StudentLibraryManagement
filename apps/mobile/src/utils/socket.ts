@@ -1,6 +1,6 @@
 import io, { Socket } from 'socket.io-client';
-import * as Notifications from 'expo-notifications';
 import { API_URL } from '../api/client';
+import { scheduleLocalNotification } from './notifications';
 
 let socket: Socket | null = null;
 
@@ -23,20 +23,7 @@ export const initSocket = (token: string) => {
 
   newSocket.on('notification', async (data: any) => {
     console.log('[Socket] Real-time notification payload received:', data);
-    
-    // Schedule a local push notification
-    try {
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: data.title || 'Library Notification',
-          body: data.body || '',
-          data: { data },
-        },
-        trigger: null, // Trigger immediately
-      });
-    } catch (e) {
-      console.error('[Socket] Failed to schedule local push alert:', e);
-    }
+    await scheduleLocalNotification(data.title, data.body, data);
   });
 
   newSocket.on('disconnect', () => {

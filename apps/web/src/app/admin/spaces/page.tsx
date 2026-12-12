@@ -1,24 +1,11 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useAuth, useTheme } from '../../providers';
 import { apiClient } from '../../../lib/api-client';
 import SearchableSelect from '../../../components/SearchableSelect';
 import { motion, AnimatePresence } from 'framer-motion';
-import {
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip as ChartTooltip,
-  Legend,
-  AreaChart,
-  Area
-} from 'recharts';
+
 import {
   Building,
   Layers,
@@ -46,7 +33,6 @@ import {
   ChevronRight,
   Info,
   VolumeX,
-  Bookmark,
   Edit2,
   Check,
   UserPlus,
@@ -114,7 +100,7 @@ export default function SpacesPage() {
   // Creation Form Modals
   const [showBulkGen, setShowBulkGen] = useState(false);
   const [bulkData, setBulkData] = useState({
-    seatTypeId: '',
+    seatTypeIds: [] as string[],
     prefix: 'GF',
     startNumber: 1,
     endNumber: 20,
@@ -124,7 +110,7 @@ export default function SpacesPage() {
 
   const [showBulkUpdateType, setShowBulkUpdateType] = useState(false);
   const [bulkTypeData, setBulkTypeData] = useState({
-    seatTypeId: '',
+    seatTypeIds: [] as string[],
     prefix: 'GF',
     startNumber: 1,
     endNumber: 20,
@@ -172,6 +158,91 @@ export default function SpacesPage() {
 
   // Mock Locked Seats local registry (saved state in session/local state)
   const [lockedSeatIds, setLockedSeatIds] = useState<string[]>([]);
+
+  // Selected Seat Types mapping per seat (Multi-select with localStorage persistence)
+  const [seatSelectedTypeIdsMap, setSeatSelectedTypeIdsMap] = useState<{ [seatId: string]: string[] }>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem('seat_selected_type_ids_map');
+        return saved ? JSON.parse(saved) : {};
+      } catch (e) {
+        return {};
+      }
+    }
+    return {};
+  });
+
+  const getSeatCategoriesForSeat = useCallback((seat: any) => {
+    if (!seat) return [];
+    const selectedIds = seatSelectedTypeIdsMap[seat.id];
+    if (selectedIds && Array.isArray(selectedIds) && selectedIds.length > 0) {
+      const list = seatTypes.filter(st => selectedIds.includes(st.id));
+      if (list.length > 0) return list;
+    }
+    if (seat.seat_type_id) {
+      const matched = seatTypes.find(st => st.id === seat.seat_type_id);
+      if (matched) return [matched];
+    }
+    if (seat.type_name) {
+      return [{ id: seat.seat_type_id || 'default', name: seat.type_name.replace('Category ', ''), base_price: seat.base_price || 0 }];
+    }
+    return [];
+  }, [seatSelectedTypeIdsMap, seatTypes]);
+
+  const activeSeatTypeIds = useMemo(() => {
+    if (!selectedSeatDetails) return [];
+    if (seatSelectedTypeIdsMap[selectedSeatDetails.id]) {
+      return seatSelectedTypeIdsMap[selectedSeatDetails.id];
+    }
+    if (selectedSeatDetails.seat_type_id) {
+      return [selectedSeatDetails.seat_type_id];
+    }
+    return seatTypes.length > 0 ? [seatTypes[0].id] : [];
+  }, [selectedSeatDetails, seatSelectedTypeIdsMap, seatTypes]);
+
+  const selectedSeatTypesList = useMemo(() => {
+    return seatTypes.filter(t => activeSeatTypeIds.includes(t.id));
+  }, [seatTypes, activeSeatTypeIds]);
+
+  const totalSelectedBaseRate = useMemo(() => {
+    return selectedSeatTypesList.reduce((sum, st) => sum + (Number(st.base_price) || 0), 0);
+  }, [selectedSeatTypesList]);
+
+  const handleToggleSeatTypeOption = async (typeId: string) => {
+    if (!selectedSeatDetails) return;
+    const currentIds = activeSeatTypeIds;
+    let newIds: string[];
+    if (currentIds.includes(typeId)) {
+      newIds = currentIds.filter(id => id !== typeId);
+    } else {
+      newIds = [...currentIds, typeId];
+    }
+
+    setSeatSelectedTypeIdsMap(prev => {
+      const updated = {
+        ...prev,
+        [selectedSeatDetails.id]: newIds
+      };
+      try {
+        localStorage.setItem('seat_selected_type_ids_map', JSON.stringify(updated));
+      } catch (e) {}
+      return updated;
+    });
+
+    if (newIds.length > 0) {
+      const primaryTypeId = newIds[0];
+      try {
+        await apiClient.put('/seats/bulk-type', {
+          roomId: selectedRoom,
+          seatTypeId: primaryTypeId,
+          specificSeats: selectedSeatDetails.seat_number
+        });
+        setUiSuccess('Seat type options updated successfully.');
+      } catch (err: any) {
+        console.error('Failed to sync seat type', err);
+      }
+    }
+  };
 
   // Tooltip tracking states
   const [hoveredSeat, setHoveredSeat] = useState<any | null>(null);
@@ -310,8 +381,8 @@ export default function SpacesPage() {
         : `/seats/room/${roomId}`;
       const res = await apiClient.get(url);
       setSeats(res.data.seats || []);
-      if (res.data.activeShiftId) {
-        setActiveShiftId(res.data.activeShiftId);
+      if (res.data.activeShiftId !== undefined) {
+        setActiveShiftId(res.data.activeShiftId || '');
       }
       
       // Update selectedSeatDetails occupant if drawer is open
@@ -330,8 +401,9 @@ export default function SpacesPage() {
       const res = await apiClient.get('/admin/seat-types');
       setSeatTypes(res.data.seatTypes || []);
       if (res.data.seatTypes?.length > 0) {
-        setBulkData(prev => ({ ...prev, seatTypeId: res.data.seatTypes[0].id }));
-        setBulkTypeData(prev => ({ ...prev, seatTypeId: res.data.seatTypes[0].id }));
+        const defaultTypeId = res.data.seatTypes[0].id;
+        setBulkData(prev => ({ ...prev, seatTypeIds: prev.seatTypeIds.length > 0 ? prev.seatTypeIds : [defaultTypeId] }));
+        setBulkTypeData(prev => ({ ...prev, seatTypeIds: prev.seatTypeIds.length > 0 ? prev.seatTypeIds : [defaultTypeId] }));
       }
     } catch (err) {
       console.error('Failed to load seat types');
@@ -394,9 +466,14 @@ export default function SpacesPage() {
       const totalCount = bulkData.rows * bulkData.cols;
       const endNumberCalculated = bulkData.startNumber + totalCount - 1;
       
+      const typeIds = bulkData.seatTypeIds && bulkData.seatTypeIds.length > 0
+        ? bulkData.seatTypeIds
+        : (seatTypes.length > 0 ? [seatTypes[0].id] : []);
+      const primaryTypeId = typeIds[0];
+
       const payload = {
         roomId: selectedRoom,
-        seatTypeId: bulkData.seatTypeId,
+        seatTypeId: primaryTypeId,
         prefix: bulkData.prefix,
         startNumber: Number(bulkData.startNumber),
         endNumber: endNumberCalculated,
@@ -409,7 +486,28 @@ export default function SpacesPage() {
       localStorage.setItem(`room_cols_${selectedRoom}`, String(bulkData.cols));
       setLayoutCols(bulkData.cols);
 
-      fetchSeats(selectedRoom);
+      // Fetch fresh seats list
+      const fetchRes = await apiClient.get(`/seats/room/${selectedRoom}`);
+      const freshSeats = fetchRes.data.seats || [];
+      setSeats(freshSeats);
+
+      // Save multi-selected type IDs into seatSelectedTypeIdsMap & localStorage
+      setSeatSelectedTypeIdsMap(prev => {
+        const updated = { ...prev };
+        for (let i = Number(bulkData.startNumber); i <= endNumberCalculated; i++) {
+          const numStr = i.toString().padStart(3, '0');
+          const seatNum = `${bulkData.prefix}${numStr}`;
+          const matchingSeat = freshSeats.find((s: any) => s.seat_number === seatNum);
+          if (matchingSeat) {
+            updated[matchingSeat.id] = typeIds;
+          }
+        }
+        try {
+          localStorage.setItem('seat_selected_type_ids_map', JSON.stringify(updated));
+        } catch (err) {}
+        return updated;
+      });
+
       setShowBulkGen(false);
     } catch (err: any) {
       setUiError(err.response?.data?.message || 'Failed to generate seats.');
@@ -422,21 +520,51 @@ export default function SpacesPage() {
     setUiError(null);
     setUiSuccess(null);
     try {
+      const typeIds = bulkTypeData.seatTypeIds && bulkTypeData.seatTypeIds.length > 0
+        ? bulkTypeData.seatTypeIds
+        : (seatTypes.length > 0 ? [seatTypes[0].id] : []);
+      const primaryTypeId = typeIds[0];
+
       const payload: any = {
         roomId: selectedRoom,
-        seatTypeId: bulkTypeData.seatTypeId,
+        seatTypeId: primaryTypeId,
       };
+
+      let targetSeatNumbers: string[] = [];
 
       if (bulkTypeData.mode === 'range') {
         payload.prefix = bulkTypeData.prefix;
         payload.startNumber = Number(bulkTypeData.startNumber);
         payload.endNumber = Number(bulkTypeData.endNumber);
+        for (let i = Number(bulkTypeData.startNumber); i <= Number(bulkTypeData.endNumber); i++) {
+          const numStr = i.toString().padStart(3, '0');
+          targetSeatNumbers.push(`${bulkTypeData.prefix}${numStr}`);
+        }
       } else {
         payload.specificSeats = bulkTypeData.specificSeats;
+        targetSeatNumbers = bulkTypeData.specificSeats
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean);
       }
 
       const res = await apiClient.put('/seats/bulk-type', payload);
       setUiSuccess(res.data.message || 'Seat types updated successfully.');
+
+      // Save multi-selected type IDs into seatSelectedTypeIdsMap & localStorage
+      setSeatSelectedTypeIdsMap(prev => {
+        const updated = { ...prev };
+        seats.forEach((s: any) => {
+          if (targetSeatNumbers.includes(s.seat_number)) {
+            updated[s.id] = typeIds;
+          }
+        });
+        try {
+          localStorage.setItem('seat_selected_type_ids_map', JSON.stringify(updated));
+        } catch (err) {}
+        return updated;
+      });
+
       fetchSeats(selectedRoom);
       setShowBulkUpdateType(false);
     } catch (err: any) {
@@ -629,35 +757,7 @@ export default function SpacesPage() {
     { name: 'Maintenance', value: maintenanceCount, color: '#f59e0b' }
   ].filter(d => d.value > 0);
 
-  const shiftChartData = useMemo(() => {
-    return shifts.map(s => {
-      const activeInShift = students.filter(stu => stu.assigned_shift_id === s.id && stu.status === 'active').length;
-      return {
-        name: s.name,
-        Students: activeInShift
-      };
-    });
-  }, [shifts, students]);
 
-  const floorChartData = useMemo(() => {
-    return floors.map(f => {
-      const activeOnFloor = students.filter(stu => stu.assigned_floor_id === f.id && stu.status === 'active').length;
-      return {
-        name: f.name,
-        Students: activeOnFloor
-      };
-    });
-  }, [floors, students]);
-
-  const seatTypeChartData = useMemo(() => {
-    return seatTypes.map(st => {
-      const count = seats.filter(s => s.seat_type_id === st.id && s.status === 'occupied').length;
-      return {
-        name: st.name.replace('Category ', ''),
-        value: count
-      };
-    }).filter(d => d.value > 0);
-  }, [seatTypes, seats]);
 
   // Collapsible Notification Warnings Alert list
   const alertNotifications = useMemo(() => {
@@ -721,16 +821,21 @@ export default function SpacesPage() {
     const roomName = selectedRoomObj ? selectedRoomObj.name : '';
 
     return seats.filter(s => {
+      const categories = getSeatCategoriesForSeat(s);
+      const catIds = categories.map((c: any) => c.id);
+
       // Seat Type Filter
-      if (selectedSeatTypeFilter !== 'all' && s.seat_type_id !== selectedSeatTypeFilter) {
-        return false;
+      if (selectedSeatTypeFilter !== 'all') {
+        if (!catIds.includes(selectedSeatTypeFilter) && s.seat_type_id !== selectedSeatTypeFilter) {
+          return false;
+        }
       }
 
       // Search Query
       if (searchSeat) {
         const q = searchSeat.toLowerCase();
         const numMatch = s.seat_number?.toString().toLowerCase().includes(q);
-        const typeMatch = s.type_name?.toLowerCase().includes(q);
+        const typeMatch = categories.some((c: any) => c.name?.toLowerCase().includes(q)) || s.type_name?.toLowerCase().includes(q);
         const nameMatch = s.occupant_name?.toLowerCase().includes(q);
         const idMatch = s.occupant_student_id?.toLowerCase().includes(q);
         const mobMatch = s.occupant_mobile?.toLowerCase().includes(q);
@@ -742,21 +847,22 @@ export default function SpacesPage() {
 
       // Quick Chips Filters
       if (quickFilters.length > 0) {
+        const allTypeNames = categories.map((c: any) => c.name?.toLowerCase() || '').join(' ') + ' ' + (s.type_name || '').toLowerCase();
         for (const filter of quickFilters) {
           if (filter === 'available' && s.status !== 'available') return false;
           if (filter === 'occupied' && s.status !== 'occupied') return false;
           if (filter === 'reserved' && s.status !== 'reserved') return false;
           if (filter === 'maintenance' && s.status !== 'maintenance') return false;
           if (filter === 'premium' && !s.is_premium) return false;
-          if (filter === 'ac' && !s.type_name?.toLowerCase().includes('ac')) return false;
-          if (filter === 'window' && !s.type_name?.toLowerCase().includes('window')) return false;
-          if (filter === 'silent' && !s.type_name?.toLowerCase().includes('silent') && !roomName.toLowerCase().includes('silent')) return false;
+          if (filter === 'ac' && !allTypeNames.includes('ac')) return false;
+          if (filter === 'window' && !allTypeNames.includes('window')) return false;
+          if (filter === 'silent' && !allTypeNames.includes('silent') && !roomName.toLowerCase().includes('silent')) return false;
         }
       }
 
       return true;
     });
-  }, [seats, selectedSeatTypeFilter, searchSeat, quickFilters, rooms, selectedRoom]);
+  }, [seats, selectedSeatTypeFilter, searchSeat, quickFilters, rooms, selectedRoom, getSeatCategoriesForSeat]);
 
   // Filter students for side drawer assignment
   const unassignedStudentsList = useMemo(() => {
@@ -772,16 +878,20 @@ export default function SpacesPage() {
 
   // Export functions
   const handleDownloadCSV = () => {
-    const csvHeaders = ['Seat Number', 'Seat Type', 'Status', 'Occupant Name', 'Occupant ID Card', 'Amenities', 'Base Price'];
-    const csvRows = filteredSeats.map(s => [
-      s.seat_number,
-      s.type_name || 'Standard',
-      s.status,
-      s.occupant_name || 'N/A',
-      s.occupant_student_id || 'N/A',
-      s.has_locker ? 'Locker' : 'None',
-      s.base_price || '0'
-    ]);
+    const csvHeaders = ['Seat Number', 'Seat Type / Categories', 'Status', 'Occupant Name', 'Occupant ID Card', 'Amenities', 'Base Price'];
+    const csvRows = filteredSeats.map(s => {
+      const cats = getSeatCategoriesForSeat(s);
+      const catNames = cats.map((c: any) => c.name.replace('Category ', '')).join(' + ') || 'Standard';
+      return [
+        s.seat_number,
+        catNames,
+        s.status,
+        s.occupant_name || 'N/A',
+        s.occupant_student_id || 'N/A',
+        s.has_locker ? 'Locker' : 'None',
+        s.base_price || '0'
+      ];
+    });
 
     const csvContent = "data:text/csv;charset=utf-8," 
       + [csvHeaders.join(','), ...csvRows.map(e => e.map(val => `"${val}"`).join(','))].join('\n');
@@ -827,7 +937,7 @@ export default function SpacesPage() {
   return (
     <div className="space-y-6 pb-24">
       {/* 1. Statistics Cards Section */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4">
         {/* Card 1: Total */}
         <div className="p-5 rounded-2xl border transition-all hover:-translate-y-0.5 bg-gradient-to-br from-purple-200/60 to-purple-100/40 dark:bg-none dark:bg-purple-950/20 border-purple-200/60 dark:border-purple-500/20 text-purple-900 dark:text-white shadow-sm dark:shadow-[0_4px_20px_rgba(168,85,247,0.08)]">
           <div className="flex justify-between items-start">
@@ -931,161 +1041,77 @@ export default function SpacesPage() {
         </div>
       </div>
 
-      {/* 2. Visual Analytics Section */}
-      {mounted && (
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-          <div className="md:col-span-3 p-6 rounded-3xl border flex flex-col md:flex-row gap-6 bg-white dark:bg-slate-900/60 border-neutral-200 dark:border-white/5 text-neutral-800 dark:text-white backdrop-blur-md shadow-sm dark:shadow-xl">
-            {/* Occupancy Semi-donut */}
-            <div className="md:w-1/3 flex flex-col items-center justify-center border-r border-neutral-200 dark:border-white/5 pr-6">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-400 mb-2">Occupancy Rate</h4>
-              <div className="relative w-40 h-40">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={occupancyChartData.length > 0 ? occupancyChartData : [{ name: 'Empty', value: 1, color: '#e5e7eb' }]}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={60}
-                      outerRadius={75}
-                      startAngle={180}
-                      endAngle={0}
-                      paddingAngle={4}
-                      dataKey="value"
-                    >
-                      {occupancyChartData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={entry.color} />
-                      ))}
-                      {occupancyChartData.length === 0 && <Cell fill={isDark ? '#374151' : '#e5e7eb'} />}
-                    </Pie>
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="absolute inset-0 flex flex-col items-center justify-center pt-8">
-                  <span className="text-3xl font-black text-neutral-900 dark:text-white">{occupancyRate}%</span>
-                  <span className="text-[10px] text-neutral-400 uppercase font-bold tracking-wider">Occupied</span>
-                </div>
-              </div>
-            </div>
 
-            {/* Shift occupancy bar chart */}
-            <div className="md:w-2/3 flex flex-col justify-between">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-400 mb-4">Active Shift Distribution</h4>
-              <div className="h-44">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={shiftChartData} margin={{ top: 5, right: 5, left: -25, bottom: 5 }}>
-                    <defs>
-                      <linearGradient id="purpleGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#a855f7" stopOpacity={0.8}/>
-                        <stop offset="95%" stopColor="#6366f1" stopOpacity={0.2}/>
-                      </linearGradient>
-                    </defs>
-                    <XAxis dataKey="name" stroke={isDark ? '#9ca3af' : '#64748b'} fontSize={10} tickLine={false} />
-                    <YAxis stroke={isDark ? '#9ca3af' : '#64748b'} fontSize={10} tickLine={false} />
-                    <ChartTooltip 
-                      contentStyle={{ 
-                        backgroundColor: isDark ? '#0f172a' : '#ffffff', 
-                        borderColor: isDark ? '#1e293b' : '#e2e8f0', 
-                        color: isDark ? '#ffffff' : '#0f172a',
-                        borderRadius: '12px' 
-                      }} 
-                    />
-                    <Bar dataKey="Students" fill="url(#purpleGrad)" radius={[8, 8, 0, 0]} barSize={36} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          </div>
-
-          {/* Floor utilization donut */}
-          <div className="p-6 rounded-3xl border flex flex-col justify-between bg-white dark:bg-slate-900/60 border-neutral-200 dark:border-white/5 text-neutral-800 dark:text-white backdrop-blur-md shadow-sm dark:shadow-xl">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-400 mb-4">Floor Utilization</h4>
-            <div className="h-44">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={floorChartData} layout="vertical" margin={{ top: 5, right: 5, left: -20, bottom: 5 }}>
-                  <XAxis type="number" stroke={isDark ? '#9ca3af' : '#64748b'} fontSize={10} tickLine={false} />
-                  <YAxis type="category" dataKey="name" stroke={isDark ? '#9ca3af' : '#64748b'} fontSize={10} tickLine={false} />
-                  <ChartTooltip 
-                    contentStyle={{ 
-                      backgroundColor: isDark ? '#0f172a' : '#ffffff', 
-                      borderColor: isDark ? '#1e293b' : '#e2e8f0', 
-                      color: isDark ? '#ffffff' : '#0f172a',
-                      borderRadius: '12px' 
-                    }} 
-                  />
-                  <Bar dataKey="Students" fill="#ec4899" radius={[0, 6, 6, 0]} barSize={16} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-        </div>
-      )}
 
 
 
       {/* 4. Controls, Filters, Search Section */}
-      <div className="p-6 rounded-3xl border space-y-4 bg-white dark:bg-slate-900/60 border-neutral-200 dark:border-white/5 text-neutral-800 dark:text-white backdrop-blur-md shadow-sm dark:shadow-xl">
+      <div className="p-4 sm:p-6 rounded-3xl border space-y-4 bg-white dark:bg-slate-900/60 border-neutral-200 dark:border-white/5 text-neutral-800 dark:text-white backdrop-blur-md shadow-sm dark:shadow-xl relative z-20">
         {/* Navigation & Creation Selection Header */}
-        <div className="flex flex-wrap items-center gap-4">
-          {!user?.branchId && (
-            <div className="space-y-1 min-w-[180px]">
-              <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-                <Building className="w-3.5 h-3.5 text-primary" /> Active Branch
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 flex-1">
+            {!user?.branchId && (
+              <div className="space-y-1 min-w-0">
+                <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 truncate">
+                  <Building className="w-3.5 h-3.5 text-primary shrink-0" /> Active Branch
+                </label>
+                <SearchableSelect
+                  value={selectedBranch}
+                  onChange={(val) => setSelectedBranch(val)}
+                  options={
+                    branches.length > 0
+                      ? branches.map(b => ({ value: b.id, label: b.name }))
+                      : [{ value: 'demo', label: 'Demo Library Hub' }]
+                  }
+                  placeholder="Select Branch"
+                />
+              </div>
+            )}
+
+            <div className="space-y-1 min-w-0">
+              <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 truncate">
+                <Layers className="w-3.5 h-3.5 text-primary shrink-0" /> Floor level
               </label>
               <SearchableSelect
-                value={selectedBranch}
-                onChange={(val) => setSelectedBranch(val)}
-                options={
-                  branches.length > 0
-                    ? branches.map(b => ({ value: b.id, label: b.name }))
-                    : [{ value: 'demo', label: 'Demo Library Hub' }]
-                }
-                placeholder="Select Branch"
+                value={selectedFloor}
+                onChange={(val) => setSelectedFloor(val)}
+                disabled={!selectedBranch || floors.length === 0}
+                options={floors.map(f => ({ value: f.id, label: f.name }))}
+                placeholder={floors.length > 0 ? "Select Floor" : "No Floors"}
               />
             </div>
-          )}
 
-          <div className="space-y-1 min-w-[150px]">
-            <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-primary" /> Floor level
-            </label>
-            <SearchableSelect
-              value={selectedFloor}
-              onChange={(val) => setSelectedFloor(val)}
-              disabled={!selectedBranch || floors.length === 0}
-              options={floors.map(f => ({ value: f.id, label: f.name }))}
-              placeholder={floors.length > 0 ? "Select Floor" : "No Floors"}
-            />
-          </div>
+            <div className="space-y-1 min-w-0">
+              <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 truncate">
+                <DoorOpen className="w-3.5 h-3.5 text-primary shrink-0" /> Room Name
+              </label>
+              <SearchableSelect
+                value={selectedRoom}
+                onChange={(val) => setSelectedRoom(val)}
+                disabled={!selectedFloor || rooms.length === 0}
+                options={rooms.map(r => ({ value: r.id, label: r.name }))}
+                placeholder={rooms.length > 0 ? "Select Room" : "No Rooms"}
+              />
+            </div>
 
-          <div className="space-y-1 min-w-[150px]">
-            <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <DoorOpen className="w-3.5 h-3.5 text-primary" /> Room Name
-            </label>
-            <SearchableSelect
-              value={selectedRoom}
-              onChange={(val) => setSelectedRoom(val)}
-              disabled={!selectedFloor || rooms.length === 0}
-              options={rooms.map(r => ({ value: r.id, label: r.name }))}
-              placeholder={rooms.length > 0 ? "Select Room" : "No Rooms"}
-            />
-          </div>
-
-          <div className="space-y-1 min-w-[150px]">
-            <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Grid className="w-3.5 h-3.5 text-primary" /> Seat Type Category
-            </label>
-            <SearchableSelect
-              value={selectedSeatTypeFilter}
-              onChange={(val) => setSelectedSeatTypeFilter(val)}
-              options={[
-                { value: 'all', label: 'All Seat Types' },
-                ...seatTypes.map(t => ({ value: t.id, label: t.name }))
-              ]}
-              placeholder="Filter Type"
-            />
+            <div className="space-y-1 min-w-0">
+              <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 truncate">
+                <Grid className="w-3.5 h-3.5 text-primary shrink-0" /> Seat Type Category
+              </label>
+              <SearchableSelect
+                value={selectedSeatTypeFilter}
+                onChange={(val) => setSelectedSeatTypeFilter(val)}
+                options={[
+                  { value: 'all', label: 'All Seat Types' },
+                  ...seatTypes.map(t => ({ value: t.id, label: t.name }))
+                ]}
+                placeholder="Filter Type"
+              />
+            </div>
           </div>
 
           {/* Quick Config Buttons */}
-          <div className="ml-auto flex items-center gap-2 pt-4">
+          <div className="flex items-center gap-2 shrink-0 pt-1 lg:pt-0">
             <button 
               onClick={() => setShowBulkUpdateType(true)}
               disabled={seats.length === 0}
@@ -1175,74 +1201,19 @@ export default function SpacesPage() {
               />
             </div>
           </div>
-
-          {/* Export Actions */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleDownloadCSV}
-              disabled={seats.length === 0}
-              className="p-2 border border-neutral-200 dark:border-white/10 rounded-xl hover:bg-neutral-50 dark:hover:bg-white/5 text-neutral-500 dark:text-slate-300 transition cursor-pointer disabled:opacity-50"
-              title="Download CSV layout"
-            >
-              <Download className="w-4 h-4" />
-            </button>
-            <button
-              onClick={handlePrintLayout}
-              disabled={seats.length === 0}
-              className="p-2 border border-neutral-200 dark:border-white/10 rounded-xl hover:bg-neutral-50 dark:hover:bg-white/5 text-neutral-500 dark:text-slate-300 transition cursor-pointer disabled:opacity-50"
-              title="Print layout PDF"
-            >
-              <Printer className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Quick Filter Chips list */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-          <span className="text-[10px] font-black uppercase text-neutral-400 tracking-wider mr-1">Quick Filters:</span>
-          {[
-            { id: 'premium', label: 'Premium', color: 'bg-purple-500' },
-            { id: 'ac', label: 'AC Cabin', color: 'bg-sky-500' },
-            { id: 'window', label: 'Window Side', color: 'bg-indigo-500' },
-            { id: 'silent', label: 'Silent Zone', color: 'bg-teal-500' }
-          ].map(chip => {
-            const active = quickFilters.includes(chip.id);
-            return (
-              <button
-                key={chip.id}
-                onClick={() => toggleQuickFilter(chip.id)}
-                className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase border transition-all flex items-center gap-1.5 cursor-pointer ${
-                  active 
-                    ? 'bg-primary border-primary text-white' 
-                    : 'bg-neutral-50 border-neutral-200 text-neutral-500 hover:bg-neutral-100 dark:bg-white/3 dark:border-white/5 dark:text-slate-300 dark:hover:bg-white/5'
-                }`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-white' : chip.color}`} />
-                <span>{chip.label}</span>
-              </button>
-            );
-          })}
-          {quickFilters.length > 0 && (
-            <button
-              onClick={() => setQuickFilters([])}
-              className="text-[9px] font-bold text-neutral-400 hover:text-neutral-600 dark:hover:text-white underline cursor-pointer ml-1"
-            >
-              Clear filters
-            </button>
-          )}
         </div>
       </div>
 
       {/* 5. Interactive Seat Layout Grid Map */}
-      <div className="p-6 rounded-3xl border print:p-0 print:border-none print:shadow-none bg-white dark:bg-slate-900/60 border-neutral-200 dark:border-white/5 text-neutral-800 dark:text-white backdrop-blur-md shadow-sm dark:shadow-xl">
-        <div className="flex items-center justify-between gap-4 mb-6 print:hidden">
+      <div className="p-4 sm:p-6 rounded-3xl border print:p-0 print:border-none print:shadow-none bg-white dark:bg-slate-900/60 border-neutral-200 dark:border-white/5 text-neutral-800 dark:text-white backdrop-blur-md shadow-sm dark:shadow-xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 print:hidden">
           <div>
             <h3 className="text-base font-black text-neutral-900 dark:text-white">Structured Seat Grid Layout</h3>
             <p className="text-xs text-neutral-500 dark:text-slate-400">Classroom style layout configuration with real-time occupancy updates.</p>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 bg-neutral-50 dark:bg-slate-950 border border-neutral-200 dark:border-white/5 rounded-xl px-3 py-1.5 text-xs">
-              <span className="text-[10px] uppercase font-bold text-neutral-400">Layout Shift:</span>
+          <div className="flex items-center gap-2 max-w-full overflow-hidden shrink-0">
+            <div className="flex items-center gap-1.5 bg-neutral-50 dark:bg-slate-950 border border-neutral-200 dark:border-white/5 rounded-xl px-3 py-1.5 text-xs max-w-full overflow-hidden">
+              <span className="text-[10px] uppercase font-bold text-neutral-400 shrink-0">Layout Shift:</span>
               <select
                 value={selectedShiftFilter}
                 onChange={(e) => {
@@ -1252,11 +1223,13 @@ export default function SpacesPage() {
                     fetchSeats(selectedRoom, val);
                   }
                 }}
-                className="bg-transparent border-none text-xs font-bold text-neutral-700 dark:text-slate-300 focus:outline-none cursor-pointer"
+                className="bg-transparent border-none text-xs font-bold text-neutral-900 dark:text-white focus:outline-none cursor-pointer max-w-[200px] sm:max-w-none truncate"
               >
-                <option value="all">Currently Active Shift</option>
+                <option value="all" className="bg-white dark:bg-slate-900 text-neutral-900 dark:text-white font-bold py-1">
+                  Currently Active Shift{!activeShiftId ? ' (Off-Hours / No Active Shift)' : ''}
+                </option>
                 {shifts.map((s) => (
-                  <option key={s.id} value={s.id}>
+                  <option key={s.id} value={s.id} className="bg-white dark:bg-slate-900 text-neutral-900 dark:text-white font-bold py-1">
                     {s.name} ({s.start_time.substring(0, 5)} - {s.end_time.substring(0, 5)})
                   </option>
                 ))}
@@ -1359,16 +1332,32 @@ export default function SpacesPage() {
                       <span className="font-extrabold text-sm tracking-tight">{seat.seat_number}</span>
                       <div className="flex items-center gap-1">
                         {isLocked && <Lock className="w-3 h-3 text-neutral-400 shrink-0" />}
-                        {seat.has_locker && <Bookmark className="w-3 h-3 text-purple-400 shrink-0" />}
                         <span className={`w-2 h-2 rounded-full ${statusIndicator}`} />
                       </div>
                     </div>
 
                     {/* Bottom Row: Seat Type & Student Initials */}
                     <div className="w-full flex items-center justify-between gap-1 mt-2">
-                      <span className="text-[9px] font-bold opacity-60 tracking-wider truncate uppercase max-w-[40%]">
-                        {seat.type_name?.replace('Category ', '') || 'Standard'}
-                      </span>
+                      {(() => {
+                        const categories = getSeatCategoriesForSeat(seat);
+                        const categoryNames = categories.map((c: any) => c.name.replace('Category ', ''));
+                        let displayText = 'Standard';
+                        if (categoryNames.length === 1) {
+                          displayText = categoryNames[0];
+                        } else if (categoryNames.length === 2) {
+                          displayText = categoryNames.join(', ');
+                        } else if (categoryNames.length > 2) {
+                          displayText = `${categoryNames.slice(0, 2).join(', ')} (+${categoryNames.length - 2})`;
+                        }
+                        return (
+                          <span 
+                            className="text-[9px] font-bold opacity-60 tracking-wider truncate uppercase max-w-[60%]"
+                            title={categoryNames.join(', ') || 'Standard'}
+                          >
+                            {displayText}
+                          </span>
+                        );
+                      })()}
                       <div className="flex items-center gap-1.5 shrink-0">
                         {/* Tiny Shift Indicators */}
                         <div className="flex items-center gap-0.5" title="Allocations per Shift">
@@ -1582,28 +1571,31 @@ export default function SpacesPage() {
                 {/* Tab content 1: Details */}
                 {drawerTab === 'details' && (
                   <div className="space-y-4">
-                    <div className="p-5 rounded-2xl bg-neutral-50 dark:bg-slate-950 border border-neutral-200 dark:border-white/5 space-y-3.5">
-                      <div className="flex justify-between text-xs">
-                        <span className="text-neutral-400 font-bold uppercase tracking-wider">Seat Category</span>
-                        <span className="text-neutral-900 dark:text-white font-extrabold">{selectedSeatDetails.type_name || 'Standard'}</span>
+                    <div className="p-5 rounded-2xl bg-neutral-50 dark:bg-slate-950 border border-neutral-200 dark:border-white/5 space-y-4">
+                      {/* Dynamic Selected Categories & Options */}
+                      <div className="space-y-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block">Selected Seat Categories & Options</span>
+                        {selectedSeatTypesList.length > 0 ? (
+                          <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                            {selectedSeatTypesList.map(st => (
+                              <div key={st.id} className="p-3 bg-white dark:bg-slate-900 border border-neutral-200 dark:border-white/5 rounded-xl text-xs flex items-center justify-between shadow-sm">
+                                <span className="font-extrabold text-neutral-900 dark:text-white block">{st.name}</span>
+                                <span className="font-extrabold text-neutral-900 dark:text-white">₹{Number(st.base_price).toFixed(2)}/mo</span>
+                              </div>
+                            ))}
+                            <div className="p-3 bg-primary/10 border border-primary/20 rounded-xl text-xs flex justify-between items-center font-bold mt-3">
+                              <span className="text-neutral-400 uppercase tracking-wider text-[10px]">Total Base Rate</span>
+                              <span className="text-primary font-extrabold text-sm">₹{totalSelectedBaseRate.toFixed(2)}/month</span>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-neutral-400 italic p-3 bg-white dark:bg-slate-900 rounded-xl border border-neutral-200 dark:border-white/5">
+                            No seat category selected. Select in ACTION tab.
+                          </p>
+                        )}
                       </div>
-                      <div className="flex justify-between text-xs">
-                        <span className="text-neutral-400 font-bold uppercase tracking-wider">Locker Amenities</span>
-                        <span className="text-neutral-900 dark:text-white font-extrabold">
-                          {selectedSeatDetails.has_locker ? '🔒 Locker Included' : 'No Locker'}
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-xs">
-                        <span className="text-neutral-400 font-bold uppercase tracking-wider">Zone Placement</span>
-                        <span className="text-neutral-900 dark:text-white font-extrabold">
-                          {selectedSeatDetails.is_premium ? '⭐ Premium Zone' : 'Standard Zone'}
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-xs">
-                        <span className="text-neutral-400 font-bold uppercase tracking-wider">Base Rate</span>
-                        <span className="text-neutral-900 dark:text-white font-extrabold">₹{selectedSeatDetails.base_price || 0}/month</span>
-                      </div>
-                      <div className="flex justify-between text-xs items-center">
+
+                      <div className="flex justify-between text-xs items-center pt-3 border-t border-neutral-200 dark:border-white/5">
                         <span className="text-neutral-400 font-bold uppercase tracking-wider">Current Status</span>
                         <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
                           selectedSeatDetails.status === 'available' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20' :
@@ -1806,11 +1798,11 @@ export default function SpacesPage() {
                             value={assignStudentId}
                             onChange={(e) => setAssignStudentId(e.target.value)}
                             required
-                            className="w-full bg-white dark:bg-slate-900 border border-neutral-200 dark:border-white/5 rounded-xl px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                            className="w-full bg-white dark:bg-slate-900 border border-neutral-200 dark:border-white/5 rounded-xl px-3 py-2 text-xs text-neutral-900 dark:text-white font-bold"
                           >
-                            <option value="">-- Choose Student --</option>
+                            <option value="" className="bg-white dark:bg-slate-900 text-neutral-900 dark:text-white font-bold">-- Choose Student --</option>
                             {unassignedStudentsList.map(s => (
-                              <option key={s.id} value={s.id}>
+                              <option key={s.id} value={s.id} className="bg-white dark:bg-slate-900 text-neutral-900 dark:text-white font-bold">
                                 {s.name} ({s.student_id_card || s.mobile})
                               </option>
                             ))}
@@ -1824,11 +1816,13 @@ export default function SpacesPage() {
                             value={assignShiftId}
                             onChange={(e) => setAssignShiftId(e.target.value)}
                             required
-                            className="w-full bg-white dark:bg-slate-900 border border-neutral-200 dark:border-white/5 rounded-xl px-3 py-2 text-xs text-neutral-900 dark:text-white"
+                            className="w-full bg-white dark:bg-slate-900 border border-neutral-200 dark:border-white/5 rounded-xl px-3 py-2 text-xs text-neutral-900 dark:text-white font-bold"
                           >
-                            <option value="">-- Choose Shift --</option>
+                            <option value="" className="bg-white dark:bg-slate-900 text-neutral-900 dark:text-white font-bold">-- Choose Shift --</option>
                             {shifts.map(s => (
-                              <option key={s.id} value={s.id}>{s.name} ({s.start_time.substring(0, 5)} - {s.end_time.substring(0, 5)})</option>
+                              <option key={s.id} value={s.id} className="bg-white dark:bg-slate-900 text-neutral-900 dark:text-white font-bold">
+                                {s.name} ({s.start_time.substring(0, 5)} - {s.end_time.substring(0, 5)})
+                              </option>
                             ))}
                           </select>
                         </div>
@@ -1848,24 +1842,39 @@ export default function SpacesPage() {
 
                     {/* Change Seat Type Form */}
                     <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-slate-950 border border-neutral-200 dark:border-white/5 space-y-3">
-                      <span className="text-xs font-extrabold text-neutral-800 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
-                        <Sliders className="w-4 h-4 text-accent-pink" /> Change Seat Type
-                      </span>
-                      <div className="space-y-2">
-                        {seatTypes.map(t => (
-                          <button
-                            key={t.id}
-                            onClick={() => handleChangeSeatType(t.id)}
-                            className={`w-full p-2.5 border rounded-xl text-left text-xs transition flex justify-between items-center cursor-pointer ${
-                              selectedSeatDetails.seat_type_id === t.id
-                                ? 'bg-primary/5 border-primary text-primary font-bold'
-                                : 'bg-white dark:bg-slate-900 border-neutral-200 dark:border-white/5 hover:bg-neutral-50 dark:hover:bg-white/5'
-                            }`}
-                          >
-                            <span>{t.name}</span>
-                            <span className="font-bold">₹{t.base_price}/mo</span>
-                          </button>
-                        ))}
+                      <div className="flex justify-between items-center">
+                        <span className="text-xs font-extrabold text-neutral-800 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
+                          <Sliders className="w-4 h-4 text-accent-pink" /> Change Seat Type & Amenities
+                        </span>
+                        <span className="text-[10px] text-primary font-extrabold bg-primary/10 px-2 py-0.5 rounded-md">Multi-select enabled</span>
+                      </div>
+
+                      <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                        {seatTypes.map(t => {
+                          const isSelected = activeSeatTypeIds.includes(t.id);
+                          return (
+                            <div
+                              key={t.id}
+                              onClick={() => handleToggleSeatTypeOption(t.id)}
+                              className={`w-full p-2.5 border rounded-xl text-left text-xs transition flex justify-between items-center cursor-pointer select-none ${
+                                isSelected
+                                  ? 'bg-primary/10 border-primary text-primary font-bold shadow-sm'
+                                  : 'bg-white dark:bg-slate-900 border-neutral-200 dark:border-white/5 hover:bg-neutral-50 dark:hover:bg-white/5 text-neutral-800 dark:text-slate-300'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5">
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => {}}
+                                  className="accent-primary w-4 h-4 rounded cursor-pointer pointer-events-none"
+                                />
+                                <span>{t.name}</span>
+                              </div>
+                              <span className="font-extrabold">₹{Number(t.base_price).toFixed(2)}/mo</span>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>
@@ -1921,11 +1930,11 @@ export default function SpacesPage() {
                   <select 
                     value={bulkTypeAssignId}
                     onChange={(e) => setBulkTypeAssignId(e.target.value)}
-                    className="bg-transparent text-white text-xs focus:outline-none max-w-[120px]"
+                    className="bg-transparent text-white text-xs font-bold focus:outline-none max-w-[120px]"
                   >
-                    <option value="" className="bg-slate-900">-- Set Category --</option>
+                    <option value="" className="bg-slate-900 text-white font-bold">-- Set Category --</option>
                     {seatTypes.map(t => (
-                      <option key={t.id} value={t.id} className="bg-slate-900">{t.name}</option>
+                      <option key={t.id} value={t.id} className="bg-slate-900 text-white font-bold">{t.name}</option>
                     ))}
                   </select>
                   {bulkTypeAssignId && (
@@ -1940,11 +1949,11 @@ export default function SpacesPage() {
                   <select 
                     value={bulkShiftAssignId}
                     onChange={(e) => setBulkShiftAssignId(e.target.value)}
-                    className="bg-transparent text-white text-xs focus:outline-none max-w-[120px]"
+                    className="bg-transparent text-white text-xs font-bold focus:outline-none max-w-[120px]"
                   >
-                    <option value="" className="bg-slate-900">-- Set Shift --</option>
+                    <option value="" className="bg-slate-900 text-white font-bold">-- Set Shift --</option>
                     {shifts.map(s => (
-                      <option key={s.id} value={s.id} className="bg-slate-900">{s.name}</option>
+                      <option key={s.id} value={s.id} className="bg-slate-900 text-white font-bold">{s.name}</option>
                     ))}
                   </select>
                   {bulkShiftAssignId && (
@@ -1990,34 +1999,60 @@ export default function SpacesPage() {
             </div>
 
             <form onSubmit={handleBulkGenerate} className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider">Default Seat Type</label>
-                  <SearchableSelect
-                    value={bulkData.seatTypeId}
-                    onChange={(val) => setBulkData(prev => ({ ...prev, seatTypeId: val }))}
-                    options={
-                      seatTypes.length > 0
-                        ? seatTypes.map(t => ({ value: t.id, label: t.name }))
-                        : [
-                            { value: '1', label: 'AC Premium with Locker' },
-                            { value: '2', label: 'AC Standard' }
-                          ]
-                    }
-                    placeholder="Select Type"
-                  />
+              <div className="space-y-1.5">
+                <div className="flex justify-between items-center">
+                  <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider">Default Seat Types / Features</label>
+                  <span className="text-[9px] text-primary font-extrabold bg-primary/10 px-2 py-0.5 rounded-md">Multi-select enabled</span>
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider">Seat Prefix</label>
-                  <input 
-                    type="text" 
-                    required 
-                    value={bulkData.prefix}
-                    onChange={(e) => setBulkData(prev => ({ ...prev, prefix: e.target.value }))}
-                    className="w-full bg-neutral-50 dark:bg-slate-950 border border-neutral-200 dark:border-white/5 rounded-xl px-3 py-2 text-xs text-neutral-900 dark:text-white" 
-                    placeholder="e.g. GF"
-                  />
+                <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1 bg-neutral-50 dark:bg-slate-950 p-2 border border-neutral-200 dark:border-white/5 rounded-2xl">
+                  {seatTypes.map(t => {
+                    const isSelected = bulkData.seatTypeIds.includes(t.id);
+                    return (
+                      <div
+                        key={t.id}
+                        onClick={() => {
+                          setBulkData(prev => ({
+                            ...prev,
+                            seatTypeIds: isSelected
+                              ? (prev.seatTypeIds.length > 1 ? prev.seatTypeIds.filter(id => id !== t.id) : prev.seatTypeIds)
+                              : [...prev.seatTypeIds, t.id]
+                          }));
+                        }}
+                        className={`w-full p-2 border rounded-xl text-xs transition flex justify-between items-center cursor-pointer select-none ${
+                          isSelected
+                            ? 'bg-primary/10 border-primary text-primary font-bold shadow-sm'
+                            : 'bg-white dark:bg-slate-900 border-neutral-200 dark:border-white/5 hover:bg-neutral-100 dark:hover:bg-slate-800 text-neutral-800 dark:text-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => {}}
+                            className="accent-primary w-3.5 h-3.5 rounded cursor-pointer pointer-events-none"
+                          />
+                          <span>{t.name}</span>
+                        </div>
+                        <span className="font-extrabold text-[11px]">₹{Number(t.base_price).toFixed(2)}/mo</span>
+                      </div>
+                    );
+                  })}
+                  {seatTypes.length === 0 && (
+                    <p className="text-xs text-neutral-400 text-center py-2">No seat types available</p>
+                  )}
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider">Seat Prefix</label>
+                <input 
+                  type="text" 
+                  required 
+                  value={bulkData.prefix}
+                  onChange={(e) => setBulkData(prev => ({ ...prev, prefix: e.target.value }))}
+                  className="w-full bg-neutral-50 dark:bg-slate-950 border border-neutral-200 dark:border-white/5 rounded-xl px-3 py-2 text-xs text-neutral-900 dark:text-white" 
+                  placeholder="e.g. GF"
+                />
               </div>
 
               {/* Rows and columns dimension setup */}
@@ -2097,17 +2132,47 @@ export default function SpacesPage() {
 
             <form onSubmit={handleBulkUpdateType} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider">Target Seat Type</label>
-                <SearchableSelect
-                  value={bulkTypeData.seatTypeId}
-                  onChange={(val) => setBulkTypeData(prev => ({ ...prev, seatTypeId: val }))}
-                  options={
-                    seatTypes.length > 0
-                      ? seatTypes.map(t => ({ value: t.id, label: `${t.name} (₹${t.base_price}/mo)` }))
-                      : [{ value: '', label: 'No seat types available' }]
-                  }
-                  placeholder="Select Target Seat Type"
-                />
+                <div className="flex justify-between items-center">
+                  <label className="text-[10px] font-bold text-neutral-400 dark:text-slate-400 uppercase tracking-wider">Target Seat Types & Features</label>
+                  <span className="text-[9px] text-primary font-extrabold bg-primary/10 px-2 py-0.5 rounded-md">Multi-select enabled</span>
+                </div>
+                <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1 bg-neutral-50 dark:bg-slate-950 p-2 border border-neutral-200 dark:border-white/5 rounded-2xl">
+                  {seatTypes.map(t => {
+                    const isSelected = bulkTypeData.seatTypeIds.includes(t.id);
+                    return (
+                      <div
+                        key={t.id}
+                        onClick={() => {
+                          setBulkTypeData(prev => ({
+                            ...prev,
+                            seatTypeIds: isSelected
+                              ? (prev.seatTypeIds.length > 1 ? prev.seatTypeIds.filter(id => id !== t.id) : prev.seatTypeIds)
+                              : [...prev.seatTypeIds, t.id]
+                          }));
+                        }}
+                        className={`w-full p-2 border rounded-xl text-xs transition flex justify-between items-center cursor-pointer select-none ${
+                          isSelected
+                            ? 'bg-primary/10 border-primary text-primary font-bold shadow-sm'
+                            : 'bg-white dark:bg-slate-900 border-neutral-200 dark:border-white/5 hover:bg-neutral-100 dark:hover:bg-slate-800 text-neutral-800 dark:text-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => {}}
+                            className="accent-primary w-3.5 h-3.5 rounded cursor-pointer pointer-events-none"
+                          />
+                          <span>{t.name}</span>
+                        </div>
+                        <span className="font-extrabold text-[11px]">₹{Number(t.base_price).toFixed(2)}/mo</span>
+                      </div>
+                    );
+                  })}
+                  {seatTypes.length === 0 && (
+                    <p className="text-xs text-neutral-400 text-center py-2">No seat types available</p>
+                  )}
+                </div>
               </div>
 
               {/* Assignment Mode Tabs */}
@@ -2212,41 +2277,51 @@ export default function SpacesPage() {
       {/* Interactive custom hover tooltip */}
       {hoveredSeat && (
         <div 
-          className="fixed z-50 w-56 p-3 bg-slate-900 border border-white/10 rounded-xl shadow-xl text-white text-[11px] space-y-2 pointer-events-none -translate-x-1/2 -translate-y-full"
+          className="fixed z-50 w-60 p-3.5 bg-white/95 dark:bg-[#193138]/95 border border-[#DCE8E5] dark:border-[#315057] rounded-2xl shadow-2xl backdrop-blur-md text-[#172C30] dark:text-[#EDF7F5] text-[11px] space-y-2.5 pointer-events-none -translate-x-1/2 -translate-y-full"
           style={{ 
             left: `${tooltipPos.x}px`, 
-            top: `${tooltipPos.y}px` 
+            top: `${tooltipPos.y - 8}px` 
           }}
         >
-          <div className="flex justify-between border-b border-white/5 pb-1">
-            <span className="font-extrabold text-xs">Seat {hoveredSeat.seat_number}</span>
-            <span className="uppercase text-[9px] font-black opacity-80">{hoveredSeat.status}</span>
+          <div className="flex justify-between items-center border-b border-purple-50 dark:border-white/10 pb-2">
+            <span className="font-black text-xs text-slate-900 dark:text-white">Seat {hoveredSeat.seat_number}</span>
+            <span className={`uppercase text-[9px] font-black px-2 py-0.5 rounded-full border ${
+              hoveredSeat.status === 'occupied'
+                ? 'bg-pink-50 dark:bg-pink-950/50 text-pink-600 dark:text-pink-400 border-pink-200/60 dark:border-pink-500/30'
+                : hoveredSeat.status === 'available'
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border-emerald-200/60 dark:border-emerald-500/30'
+                : 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-200/60 dark:border-amber-500/30'
+            }`}>
+              {hoveredSeat.status}
+            </span>
           </div>
-          <div className="space-y-1">
-            <div className="flex justify-between">
-              <span className="opacity-60">Category:</span>
-              <span className="font-medium">{hoveredSeat.type_name || 'Standard'}</span>
+          <div className="space-y-1.5 text-xs">
+            <div className="flex justify-between items-start gap-2">
+              <span className="text-slate-500 dark:text-slate-400 shrink-0 text-[11px]">Categories:</span>
+              <span className="font-semibold text-slate-800 dark:text-slate-200 text-right truncate max-w-[130px] text-[11px]">
+                {getSeatCategoriesForSeat(hoveredSeat).map((c: any) => c.name.replace('Category ', '')).join(', ') || 'Standard'}
+              </span>
             </div>
-            <div className="flex justify-between">
-              <span className="opacity-60">Price:</span>
-              <span className="font-medium">₹{hoveredSeat.base_price}/mo</span>
+            <div className="flex justify-between items-center">
+              <span className="text-slate-500 dark:text-slate-400 text-[11px]">Price:</span>
+              <span className="font-bold text-slate-900 dark:text-white text-[11px]">₹{hoveredSeat.base_price}/mo</span>
             </div>
-            <div className="flex justify-between">
-              <span className="opacity-60">Locker:</span>
-              <span className="font-medium">{hoveredSeat.has_locker ? 'Yes' : 'No'}</span>
+            <div className="flex justify-between items-center">
+              <span className="text-slate-500 dark:text-slate-400 text-[11px]">Locker:</span>
+              <span className="font-semibold text-slate-800 dark:text-slate-200 text-[11px]">{hoveredSeat.has_locker ? 'Yes' : 'No'}</span>
             </div>
             {hoveredSeat.occupant_name && (
-              <div className="pt-1.5 border-t border-white/5 space-y-1">
-                <div className="flex justify-between text-primary font-bold">
+              <div className="pt-2 border-t border-purple-50 dark:border-white/10 space-y-1">
+                <div className="flex justify-between items-center text-purple-700 dark:text-purple-300 font-bold text-[11px]">
                   <span>Occupant:</span>
                   <span className="truncate max-w-[120px]">{hoveredSeat.occupant_name}</span>
                 </div>
-                <div className="flex justify-between text-[10px] opacity-80">
+                <div className="flex justify-between items-center text-[10px] text-slate-500 dark:text-slate-400">
                   <span>ID:</span>
-                  <span>{hoveredSeat.occupant_student_id}</span>
+                  <span className="font-mono">{hoveredSeat.occupant_student_id}</span>
                 </div>
                 {hoveredSeat.attendance_logs && hoveredSeat.attendance_logs.length > 0 && (
-                  <div className="flex justify-between text-[9px] text-emerald-400">
+                  <div className="flex justify-between items-center text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
                     <span>Last In:</span>
                     <span>{new Date(hoveredSeat.attendance_logs[0].check_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                   </div>

@@ -1,20 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
+  Animated,
   StyleSheet,
   Text,
   View,
   ScrollView,
   TouchableOpacity,
   ActivityIndicator,
-  Modal,
-  Alert,
 } from 'react-native';
-import { CameraView, useCameraPermissions } from 'expo-camera';
-import { COLORS, SPACING, BORDER_RADIUS } from '../constants/theme';
+import { useFocusEffect } from '@react-navigation/native';
+import { SPACING, BORDER_RADIUS } from '../constants/theme';
 import { fontScale, moderateScale } from '../utils/layout';
 import { apiClient } from '../api/client';
 import { useAuth } from '../context/AuthContext';
-import { CheckCircle2, XCircle, ScanLine, X, Calendar as CalendarIcon, Info, ChevronLeft, ChevronRight } from 'lucide-react-native';
+import { useTheme } from '../context/ThemeContext';
+import { GateQRScannerModal, useGateQRScanner } from '../components/GateQRScannerModal';
+import { ScanLine, Calendar as CalendarIcon, ChevronLeft, ChevronRight } from 'lucide-react-native';
 
 interface AttendanceLog {
   id: string;
@@ -24,29 +25,55 @@ interface AttendanceLog {
   check_in_time?: string | null;
   check_out_time?: string | null;
   status: string;
+  is_valid_session?: boolean | null;
   duration?: string | null;
   duration_seconds?: number | null;
 }
 
-export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
+type AttendanceOutcome = 'present' | 'absent';
+
+const ABSENT_STATUSES = new Set(['invalid_session', 'absent', 'error']);
+
+const classifyAttendanceStatus = (
+  log: Pick<AttendanceLog, 'status' | 'is_valid_session'>
+): AttendanceOutcome => {
+  if (log.is_valid_session === false) {
+    return 'absent';
+  }
+  const statusLower = (log.status || '').trim().toLowerCase();
+  if (ABSENT_STATUSES.has(statusLower)) {
+    return 'absent';
+  }
+  return 'present';
+};
+
+const getLogLocalDateKey = (log: AttendanceLog): string | null => {
+  const raw = log.check_in_time || log.check_in || log.attendance_date;
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const dateObj = new Date(trimmed);
+  if (isNaN(dateObj.getTime())) return null;
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+export const AttendanceScreen: React.FC<{ isDark?: boolean }> = () => {
   const { user } = useAuth();
-  
-  // Camera Permissions Hook
-  const [permission, requestPermission] = useCameraPermissions();
-  
+  const { themeColors, animatedColors } = useTheme();
+  const { scannerVisible, openScanner, closeScanner } = useGateQRScanner();
+
   // Screen States
   const [attendanceLogs, setAttendanceLogs] = useState<AttendanceLog[]>([]);
+  const [admissionDateRaw, setAdmissionDateRaw] = useState<string | null>(
+    user?.admission_date || null
+  );
   const [loading, setLoading] = useState(true);
-  const [scannerActive, setScannerActive] = useState(false);
-  const [scanned, setScanned] = useState(false);
-  
-  // Scanner Modal feedback
-  const [feedbackVisible, setFeedbackVisible] = useState(false);
-  const [feedbackSuccess, setFeedbackSuccess] = useState(true);
-  const [feedbackMsg, setFeedbackMsg] = useState('');
-  const [scannedDetails, setScannedDetails] = useState<any>(null);
-
-  const themeColors = isDark ? COLORS.dark : COLORS.light;
+  const hasLoadedRef = useRef(false);
 
   // Calendar dates variables
   const now = new Date();
@@ -73,67 +100,47 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
     });
   };
 
-  useEffect(() => {
-    fetchHistory();
-  }, []);
-
-  const fetchHistory = async () => {
+  const fetchHistory = useCallback(async () => {
     try {
-      setLoading(true);
-      const response = await apiClient.get('/attendance/history');
-      if (response.data && response.data.success) {
-        setAttendanceLogs(response.data.history || response.data.data || []);
+      if (!hasLoadedRef.current) {
+        setLoading(true);
+      }
+      const [historyRes, dashboardRes] = await Promise.allSettled([
+        apiClient.get('/attendance/history'),
+        apiClient.get('/student-portal/dashboard'),
+      ]);
+
+      if (historyRes.status === 'fulfilled' && historyRes.value.data?.success) {
+        setAttendanceLogs(historyRes.value.data.history || historyRes.value.data.data || []);
+        hasLoadedRef.current = true;
+      }
+
+      if (dashboardRes.status === 'fulfilled' && dashboardRes.value.data?.success) {
+        const dashData = dashboardRes.value.data;
+        const resolvedAdmission =
+          dashData.student?.admission_date ||
+          user?.admission_date ||
+          dashData.activeSubscription?.start_date ||
+          null;
+        if (resolvedAdmission) {
+          setAdmissionDateRaw(resolvedAdmission);
+        }
       }
     } catch (e) {
       console.warn('Failed to load attendance logs:', e);
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.admission_date]);
 
-  const handleStartScanner = async () => {
-    if (!permission) {
-      const status = await requestPermission();
-      if (!status.granted) {
-        Alert.alert('Permission Denied', 'Camera permission is required to scan gate QR codes.');
-        return;
-      }
-    } else if (!permission.granted) {
-      const status = await requestPermission();
-      if (!status.granted) {
-        Alert.alert('Permission Denied', 'Camera permission is required to scan gate QR codes.');
-        return;
-      }
-    }
-    setScanned(false);
-    setScannerActive(true);
-  };
+  useFocusEffect(
+    useCallback(() => {
+      void fetchHistory();
+    }, [fetchHistory])
+  );
 
-  const handleBarcodeScanned = async ({ data }: { data: string }) => {
-    setScanned(true);
-    setScannerActive(false);
-
-
-
-    try {
-      const response = await apiClient.post('/attendance/scan', { qrToken: data });
-      if (response.data && response.data.success) {
-        setFeedbackSuccess(true);
-        setFeedbackMsg(response.data.message || 'Check-in processed successfully!');
-        setScannedDetails(response.data.data || null);
-        fetchHistory(); // Reload attendance list
-      } else {
-        setFeedbackSuccess(false);
-        setFeedbackMsg(response.data.message || 'Verification failed. Access Denied.');
-        setScannedDetails(null);
-      }
-    } catch (e: any) {
-      setFeedbackSuccess(false);
-      setFeedbackMsg(e.response?.data?.message || 'Access Denied. Invalid gate token.');
-      setScannedDetails(null);
-    } finally {
-      setFeedbackVisible(true);
-    }
+  const handleStartScanner = () => {
+    void openScanner();
   };
 
   // Calendar calculations
@@ -148,21 +155,19 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   const daysInMonth = getDaysInMonth(currentYear, currentMonth);
   const firstDayIndex = getFirstDayOfMonth(currentYear, currentMonth);
 
-  const getAttendanceStatusForDay = (dayNum: number): AttendanceLog | undefined => {
+  const getDayLogs = (dayNum: number): AttendanceLog[] => {
     const dayStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
-    return attendanceLogs.find(log => {
-      const checkInStr = log.check_in_time || log.check_in || log.attendance_date;
-      if (!checkInStr) return false;
-      try {
-        const dateObj = new Date(checkInStr);
-        const y = dateObj.getFullYear();
-        const m = String(dateObj.getMonth() + 1).padStart(2, '0');
-        const d = String(dateObj.getDate()).padStart(2, '0');
-        return `${y}-${m}-${d}` === dayStr;
-      } catch {
-        return false;
+    return attendanceLogs.filter(log => getLogLocalDateKey(log) === dayStr);
+  };
+
+  const getDayOutcome = (logsForDay: AttendanceLog[]): AttendanceOutcome | null => {
+    if (logsForDay.length === 0) return null;
+    for (const log of logsForDay) {
+      if (classifyAttendanceStatus(log) === 'present') {
+        return 'present';
       }
-    });
+    }
+    return 'absent';
   };
 
   // Helper to parse Postgres date strings to a local midnight Date object
@@ -188,7 +193,7 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
   // Render Calendar Grid Cells
   const renderCalendarCells = () => {
     const cells = [];
-    const totalSlots = 35; // Standard 5-row grid
+    const totalSlots = Math.ceil((firstDayIndex + daysInMonth) / 7) * 7;
 
     // Empty spaces for month offset start
     for (let i = 0; i < firstDayIndex; i++) {
@@ -197,34 +202,20 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
     // Days in current month
     for (let day = 1; day <= daysInMonth; day++) {
-      const dayLog = getAttendanceStatusForDay(day);
+      const dayLogs = getDayLogs(day);
+      const dayOutcome = getDayOutcome(dayLogs);
       let cellBg = themeColors.surfaceLight;
       let textClr = themeColors.text;
+      let statusDotColor = themeColors.danger;
 
-      if (dayLog) {
-        // Green for any study check-in presence day (matching web portal)
-        cellBg = 'rgba(16, 185, 129, 0.15)';
-        textClr = COLORS.success;
-      }
-
-      let statusDotColor = COLORS.danger;
-      if (dayLog) {
-        const statusLower = (dayLog.status || '').toLowerCase();
-        if (
-          statusLower === 'normal' ||
-          statusLower === 'early_exit' ||
-          statusLower === 'extra_study' ||
-          statusLower === 'auto_checkout' ||
-          statusLower === 'present'
-        ) {
-          statusDotColor = COLORS.success;
-        } else if (
-          statusLower === 'late_entry' ||
-          statusLower === 'half_day' ||
-          statusLower === 'late'
-        ) {
-          statusDotColor = COLORS.warning;
-        }
+      if (dayOutcome === 'present') {
+        cellBg = themeColors.successBg;
+        textClr = themeColors.success;
+        statusDotColor = themeColors.success;
+      } else if (dayOutcome === 'absent') {
+        cellBg = themeColors.dangerBg;
+        textClr = themeColors.danger;
+        statusDotColor = themeColors.danger;
       }
 
       cells.push(
@@ -233,7 +224,7 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           style={[styles.calendarCell, { backgroundColor: cellBg }]}
         >
           <Text style={[styles.calendarCellText, { color: textClr }]}>{day}</Text>
-          {dayLog ? (
+          {dayOutcome !== null ? (
             <View style={[
               styles.statusDot,
               { backgroundColor: statusDotColor }
@@ -254,113 +245,103 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
   const getAnalytics = () => {
     let present = 0;
-    let late = 0;
     let absent = 0;
 
     const today = new Date();
+    const isCurrentMonth =
+      currentYear === today.getFullYear() && currentMonth === today.getMonth();
     let maxDayToCheck = daysInMonth;
-    
-    if (currentYear > today.getFullYear() || (currentYear === today.getFullYear() && currentMonth > today.getMonth())) {
+
+    if (
+      currentYear > today.getFullYear() ||
+      (currentYear === today.getFullYear() && currentMonth > today.getMonth())
+    ) {
       // Future month: no days have elapsed yet
       maxDayToCheck = 0;
-    } else if (currentYear === today.getFullYear() && currentMonth === today.getMonth()) {
-      // Current month: check up to today
+    } else if (isCurrentMonth) {
+      // Current month: inspect up to today
       maxDayToCheck = today.getDate();
     }
 
-    const admissionDate = parseAdmissionDate(user?.admission_date);
+    const admissionDate = parseAdmissionDate(admissionDateRaw || user?.admission_date);
+    const admissionMidnight = admissionDate
+      ? new Date(
+          admissionDate.getFullYear(),
+          admissionDate.getMonth(),
+          admissionDate.getDate()
+        )
+      : null;
 
     for (let day = 1; day <= maxDayToCheck; day++) {
-      const log = getAttendanceStatusForDay(day);
-      if (!log) {
-        // Only mark absent if the day is on or after the admission date
-        if (admissionDate) {
+      const outcome = getDayOutcome(getDayLogs(day));
+      if (outcome === 'present') {
+        present++;
+      } else if (outcome === 'absent') {
+        absent++;
+      } else {
+        // Don't mark today as absent while the day is still in progress without a check-in yet
+        if (isCurrentMonth && day === today.getDate()) {
+          continue;
+        }
+        // Only mark absent if the day is on or after the admission/plan start date
+        if (admissionMidnight) {
           const checkDate = new Date(currentYear, currentMonth, day);
-          const admissionMidnight = new Date(
-            admissionDate.getFullYear(),
-            admissionDate.getMonth(),
-            admissionDate.getDate()
-          );
           if (checkDate < admissionMidnight) {
-            continue; // Skip marking absent before registration
+            continue;
           }
         }
         absent++;
-      } else {
-        const statusLower = (log.status || '').toLowerCase();
-        if (
-          statusLower === 'normal' || 
-          statusLower === 'early_exit' || 
-          statusLower === 'extra_study' || 
-          statusLower === 'auto_checkout' || 
-          statusLower === 'present'
-        ) {
-          present++;
-        } else if (
-          statusLower === 'late_entry' || 
-          statusLower === 'half_day' || 
-          statusLower === 'late'
-        ) {
-          late++;
-        } else {
-          // If session duration is under 15 min (or explicitly invalid/absent)
-          absent++;
-        }
       }
     }
 
-    const totalCount = present + late + absent;
-    const rate = totalCount > 0 ? Math.round(((present + late) / totalCount) * 100) : 100;
-    return { present, late, absent, rate };
+    const totalCount = present + absent;
+    const rate = totalCount > 0 ? Math.round((present / totalCount) * 100) : 0;
+    return { present, absent, rate };
   };
 
   const stats = getAnalytics();
 
   if (loading) {
     return (
-      <View style={[styles.center, { backgroundColor: themeColors.background }]}>
-        <ActivityIndicator size="large" color={COLORS.primary} />
-      </View>
+      <Animated.View style={[styles.center, { backgroundColor: animatedColors.background }]}>
+        <ActivityIndicator size="large" color={themeColors.primary} />
+      </Animated.View>
     );
   }
 
   const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
   return (
-    <View style={[styles.container, { backgroundColor: themeColors.background }]}>
+    <Animated.View style={[styles.container, { backgroundColor: animatedColors.background }]}>
       {/* 1. Main Content Feed */}
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Attendance Statistics Badges */}
+        {/* Attendance Statistics Badges (Present, Absent, Attendance Ratio) */}
         <View style={styles.statsRow}>
-          <View style={[styles.statBox, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
-            <Text style={[styles.statValue, { color: COLORS.success }]}>{stats.present}</Text>
+          <Animated.View style={[styles.statBox, { backgroundColor: animatedColors.surface, borderColor: animatedColors.border }]}>
+            <Text style={[styles.statValue, { color: themeColors.success }]}>{stats.present}</Text>
             <Text style={[styles.statLabel, { color: themeColors.textSecondary }]}>Presents</Text>
-          </View>
-          <View style={[styles.statBox, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
-            <Text style={[styles.statValue, { color: COLORS.warning }]}>{stats.late}</Text>
-            <Text style={[styles.statLabel, { color: themeColors.textSecondary }]}>Lates</Text>
-          </View>
-          <View style={[styles.statBox, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
-            <Text style={[styles.statValue, { color: COLORS.danger }]}>{stats.absent}</Text>
+          </Animated.View>
+          <Animated.View style={[styles.statBox, { backgroundColor: animatedColors.surface, borderColor: animatedColors.border }]}>
+            <Text style={[styles.statValue, { color: themeColors.danger }]}>{stats.absent}</Text>
             <Text style={[styles.statLabel, { color: themeColors.textSecondary }]}>Absents</Text>
-          </View>
-          <View style={[styles.statBox, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
-            <Text style={[styles.statValue, { color: COLORS.primaryLight }]}>{stats.rate}%</Text>
+          </Animated.View>
+          <Animated.View style={[styles.statBox, { backgroundColor: animatedColors.surface, borderColor: animatedColors.border }]}>
+            <Text style={[styles.statValue, { color: themeColors.primary }]}>{stats.rate}%</Text>
             <Text style={[styles.statLabel, { color: themeColors.textSecondary }]}>Ratio</Text>
-          </View>
+          </Animated.View>
         </View>
 
         {/* 2. Custom Month Calendar card */}
-        <View style={[styles.calendarCard, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
+        <Animated.View style={[styles.calendarCard, { backgroundColor: animatedColors.surface, borderColor: animatedColors.border }]}>
           <View style={styles.calendarHeader}>
-            <CalendarIcon size={16} color={COLORS.primary} />
+            <CalendarIcon size={16} color={themeColors.primary} />
             <View style={styles.monthSelector}>
               <TouchableOpacity onPress={handlePrevMonth} style={styles.monthSelectorBtn}>
                 <ChevronLeft size={16} color={themeColors.text} />
               </TouchableOpacity>
-              <Text style={[styles.calendarTitle, { color: themeColors.text }]}>
+              <Animated.Text style={[styles.calendarTitle, { color: animatedColors.text }]}>
                 {monthNames[currentMonth]} {currentYear}
-              </Text>
+              </Animated.Text>
               <TouchableOpacity onPress={handleNextMonth} style={styles.monthSelectorBtn}>
                 <ChevronRight size={16} color={themeColors.text} />
               </TouchableOpacity>
@@ -378,13 +359,13 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
           {/* Grid Cells */}
           <View style={styles.gridContainer}>{renderCalendarCells()}</View>
-        </View>
+        </Animated.View>
 
         {/* 3. Daily Library Time Spend Logs Registry */}
-        <View style={[styles.logsCard, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
-          <Text style={[styles.logsCardTitle, { color: themeColors.text }]}>
+        <Animated.View style={[styles.logsCard, { backgroundColor: animatedColors.surface, borderColor: animatedColors.border }]}>
+          <Animated.Text style={[styles.logsCardTitle, { color: animatedColors.text }]}>
             Daily Library Time Spend Logs
-          </Text>
+          </Animated.Text>
 
           {/* Table Header */}
           <View style={[styles.tableHeader, { borderBottomColor: themeColors.border }]}>
@@ -397,44 +378,26 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           {/* Table Content */}
           {(() => {
             const filteredLogs = attendanceLogs.filter(log => {
-              const checkInStr = log.check_in_time || log.check_in || log.attendance_date;
-              if (!checkInStr) return false;
-              try {
-                const dateObj = new Date(checkInStr);
-                return dateObj.getFullYear() === currentYear && dateObj.getMonth() === currentMonth;
-              } catch {
-                return false;
-              }
+              const dateKey = getLogLocalDateKey(log);
+              if (!dateKey) return false;
+              const [yStr, mStr] = dateKey.split('-');
+              return Number(yStr) === currentYear && Number(mStr) - 1 === currentMonth;
             });
 
-            const getStatusColorInfo = (status: string) => {
-              const lower = status ? status.toLowerCase() : '';
-              if (lower === 'normal' || lower === 'extra_study' || lower === 'present' || lower === 'success') {
+            const getStatusColorInfo = (log: AttendanceLog) => {
+              const outcome = classifyAttendanceStatus(log);
+              if (outcome === 'absent') {
                 return {
-                  bg: 'rgba(16, 185, 129, 0.15)',
-                  text: COLORS.success,
-                  label: 'Present'
+                  bg: themeColors.dangerBg,
+                  text: themeColors.danger,
+                  label: 'ABSENT',
                 };
               }
-              if (lower === 'late_entry' || lower === 'half_day' || lower === 'late') {
-                return {
-                  bg: 'rgba(245, 158, 11, 0.15)',
-                  text: COLORS.warning,
-                  label: 'Late'
-                };
-              }
-              if (lower === 'invalid_session' || lower === 'absent' || lower === 'error') {
-                return {
-                  bg: 'rgba(239, 68, 68, 0.15)',
-                  text: COLORS.danger,
-                  label: 'Absent'
-                };
-              }
-              // EARLY_EXIT, AUTO_CHECKOUT, etc.
+
               return {
-                bg: 'rgba(59, 130, 246, 0.15)',
-                text: '#3b82f6',
-                label: status ? status.replace('_', ' ') : 'Present'
+                bg: themeColors.successBg,
+                text: themeColors.success,
+                label: 'PRESENT',
               };
             };
 
@@ -446,15 +409,18 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
 
             if (filteredLogs.length > 0) {
               return filteredLogs.map((log, index) => {
-                const checkInTime = log.check_in_time || log.check_in || log.attendance_date;
                 const checkOutTime = log.check_out_time || log.check_out;
+                const dateKey = getLogLocalDateKey(log);
 
-                const dateFormatted = checkInTime
-                  ? new Date(checkInTime).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })
-                  : 'N/A';
+                let dateFormatted = 'N/A';
+                if (dateKey) {
+                  const [yStr, mStr, dStr] = dateKey.split('-');
+                  const localDate = new Date(Number(yStr), Number(mStr) - 1, Number(dStr));
+                  dateFormatted = localDate.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+                }
 
-                const checkInFormatted = checkInTime
-                  ? new Date(checkInTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+                const checkInFormatted = log.check_in_time || log.check_in
+                  ? new Date(String(log.check_in_time || log.check_in)).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
                   : 'N/A';
 
                 const checkOutFormatted = checkOutTime
@@ -465,7 +431,7 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                   ? formatDuration(Number(log.duration_seconds) || 0)
                   : (log.duration || (log.check_in_time && !log.check_out_time ? 'Running...' : 'N/A'));
 
-                const statusColor = getStatusColorInfo(log.status);
+                const statusColor = getStatusColorInfo(log);
 
                 return (
                   <View key={log.id || `log-${index}`} style={[styles.tableRow, { borderBottomColor: themeColors.border }]}>
@@ -478,7 +444,7 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
                       <Text style={[styles.timeText, { color: themeColors.textMuted }]}>Out: {checkOutFormatted}</Text>
                     </View>
 
-                    <Text style={[styles.tdText, styles.colDuration, { color: COLORS.primary, fontWeight: '700' }]}>
+                    <Text style={[styles.tdText, styles.colDuration, { color: themeColors.primary, fontWeight: '700' }]}>
                       {durationFormatted}
                     </Text>
 
@@ -502,12 +468,12 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
               );
             }
           })()}
-        </View>
+        </Animated.View>
 
         {/* Floating Scan Button */}
         <TouchableOpacity
           onPress={handleStartScanner}
-          style={[styles.scanBtn, { backgroundColor: COLORS.primary }]}
+          style={[styles.scanBtn, { backgroundColor: themeColors.buttonBg }]}
           activeOpacity={0.85}
         >
           <ScanLine size={18} color="#ffffff" style={styles.scanIcon} />
@@ -515,85 +481,14 @@ export const AttendanceScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
         </TouchableOpacity>
       </ScrollView>
 
-      {/* 3. Camera Scanner Overlay Screen Modal */}
-      <Modal
-        visible={scannerActive}
-        animationType="slide"
-        onRequestClose={() => setScannerActive(false)}
-      >
-        <View style={styles.scannerModal}>
-          <CameraView
-            style={StyleSheet.absoluteFillObject}
-            onBarcodeScanned={scanned ? undefined : handleBarcodeScanned}
-            barcodeScannerSettings={{
-              barcodeTypes: ['qr'],
-            }}
-          />
-          {/* Target Scanning Box Overlay */}
-          <View style={styles.reticleOverlay}>
-            <View style={styles.reticleFrame} />
-            <Text style={styles.scannerPrompt}>Align Library Gate QR Code to Scan</Text>
-          </View>
-
-          {/* Close Scanner Button */}
-          <TouchableOpacity
-            onPress={() => setScannerActive(false)}
-            style={styles.closeScannerBtn}
-          >
-            <X size={20} color="#ffffff" />
-          </TouchableOpacity>
-        </View>
-      </Modal>
-
-      {/* 4. Feedback Result Popup Modal */}
-      <Modal
-        visible={feedbackVisible}
-        transparent={true}
-        animationType="fade"
-        onRequestClose={() => setFeedbackVisible(false)}
-      >
-        <View style={styles.overlayBg}>
-          <View style={[styles.feedbackModal, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
-            {feedbackSuccess ? (
-              <CheckCircle2 size={moderateScale(42)} color={COLORS.success} />
-            ) : (
-              <XCircle size={moderateScale(42)} color={COLORS.danger} />
-            )}
-
-            <Text style={[styles.feedbackTitle, { color: themeColors.text }]}>
-              {feedbackSuccess ? 'Check-in Recorded' : 'Access Denied'}
-            </Text>
-            <Text style={[styles.feedbackSubtitle, { color: themeColors.textSecondary }]}>
-              {feedbackMsg}
-            </Text>
-
-            {/* Display parsed seat or session details if check-in succeeded */}
-            {scannedDetails ? (
-              <View style={[styles.detailsBox, { backgroundColor: themeColors.surfaceLight, borderColor: themeColors.border }]}>
-                <View style={styles.detailsRow}>
-                  <Info size={12} color={themeColors.textSecondary} />
-                  <Text style={[styles.detailsText, { color: themeColors.text }]}>
-                    Session Type: {scannedDetails.status?.toUpperCase() || 'LOG'}
-                  </Text>
-                </View>
-                {scannedDetails.check_in ? (
-                  <Text style={[styles.detailsSubText, { color: themeColors.textSecondary }]}>
-                    Time: {new Date(scannedDetails.check_in).toLocaleTimeString()}
-                  </Text>
-                ) : null}
-              </View>
-            ) : null}
-
-            <TouchableOpacity
-              onPress={() => setFeedbackVisible(false)}
-              style={[styles.dismissBtn, { backgroundColor: feedbackSuccess ? COLORS.success : COLORS.danger }]}
-            >
-              <Text style={styles.dismissBtnText}>Dismiss</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-    </View>
+      <GateQRScannerModal
+        visible={scannerVisible}
+        onClose={closeScanner}
+        onSuccess={() => {
+          fetchHistory();
+        }}
+      />
+    </Animated.View>
   );
 };
 
@@ -697,7 +592,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: SPACING.sm,
-    shadowColor: '#7c3aed',
+    shadowColor: '#124F52',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.2,
     shadowRadius: 6,
@@ -710,110 +605,6 @@ const styles = StyleSheet.create({
   scanBtnText: {
     color: '#ffffff',
     fontSize: fontScale(13),
-    fontWeight: '700',
-  },
-  scannerModal: {
-    flex: 1,
-    backgroundColor: '#000000',
-    position: 'relative',
-  },
-  reticleOverlay: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.4)',
-  },
-  reticleFrame: {
-    width: moderateScale(220),
-    height: moderateScale(220),
-    borderWidth: 2,
-    borderColor: COLORS.primaryLight,
-    borderRadius: BORDER_RADIUS.xl,
-    backgroundColor: 'transparent',
-    shadowColor: COLORS.primary,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.8,
-    shadowRadius: 10,
-  },
-  scannerPrompt: {
-    color: '#ffffff',
-    fontSize: fontScale(12),
-    fontWeight: '700',
-    marginTop: SPACING.xl,
-    backgroundColor: 'rgba(0, 0, 0, 0.6)',
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs,
-    borderRadius: BORDER_RADIUS.sm,
-  },
-  closeScannerBtn: {
-    position: 'absolute',
-    top: 40,
-    right: 20,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    padding: SPACING.sm,
-    borderRadius: BORDER_RADIUS.round,
-  },
-  overlayBg: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  feedbackModal: {
-    width: '85%',
-    maxWidth: 340,
-    borderRadius: BORDER_RADIUS.xxl,
-    borderWidth: 1,
-    padding: SPACING.xl,
-    alignItems: 'center',
-    gap: SPACING.md,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
-    elevation: 8,
-  },
-  feedbackTitle: {
-    fontSize: fontScale(16),
-    fontWeight: '800',
-  },
-  feedbackSubtitle: {
-    fontSize: fontScale(12),
-    textAlign: 'center',
-    lineHeight: fontScale(16),
-  },
-  detailsBox: {
-    width: '100%',
-    borderRadius: BORDER_RADIUS.md,
-    borderWidth: 1,
-    padding: SPACING.md,
-    gap: SPACING.xs,
-  },
-  detailsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.xs,
-  },
-  detailsText: {
-    fontSize: fontScale(11),
-    fontWeight: '700',
-  },
-  detailsSubText: {
-    fontSize: fontScale(10),
-    fontWeight: '500',
-    marginLeft: 16,
-  },
-  dismissBtn: {
-    width: '100%',
-    height: moderateScale(40),
-    borderRadius: BORDER_RADIUS.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: SPACING.sm,
-  },
-  dismissBtnText: {
-    color: '#ffffff',
-    fontSize: fontScale(12),
     fontWeight: '700',
   },
   monthSelector: {

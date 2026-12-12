@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth, useTheme } from '../../providers';
 import { apiClient } from '../../../lib/api-client';
 import SearchableSelect from '../../../components/SearchableSelect';
+import MultiSearchableSelect from '../../../components/MultiSearchableSelect';
 import {
   IndianRupee,
   CreditCard,
@@ -30,7 +31,17 @@ import {
   Smartphone,
   Download,
   Armchair,
-  Info
+  Info,
+  X,
+  Tag,
+  Wallet,
+  QrCode,
+  Building2,
+  Calendar,
+  UserPlus,
+  Users,
+  MessageSquare,
+  BookOpen
 } from 'lucide-react';
 
 export default function BillingPage() {
@@ -111,12 +122,21 @@ export default function BillingPage() {
   // Invoice Lookup Detail States
   const [showInvoiceDetailsModal, setShowInvoiceDetailsModal] = useState(false);
   const [selectedInvoiceDetails, setSelectedInvoiceDetails] = useState<any | null>(null);
+  const [showReceiptPreviewModal, setShowReceiptPreviewModal] = useState(false);
 
   // Form states
-  const [formData, setFormData] = useState({
+  const [formData, setFormData] = useState<{
+    studentId: string;
+    planId: string;
+    seatTypeIds: string[];
+    discount: number | string;
+    amountPaid: number | string;
+    paymentMode: string;
+    remarks: string;
+  }>({
     studentId: '',
     planId: '',
-    seatTypeId: '',
+    seatTypeIds: [],
     discount: 0,
     amountPaid: 0,
     paymentMode: 'cash',
@@ -136,7 +156,6 @@ export default function BillingPage() {
   }, [activeTab]);
 
   const [selectedStudentDetails, setSelectedStudentDetails] = useState<any | null>(null);
-  const [selectedSeatTypeDetails, setSelectedSeatTypeDetails] = useState<any | null>(null);
 
   useEffect(() => {
     if (formData.planId) {
@@ -190,7 +209,7 @@ export default function BillingPage() {
         setNewStudentData(prev => ({ ...prev, assignedSeatId: vacant[0].id }));
         const seat = vacant[0];
         if (seat.seat_type_id) {
-          setFormData(prev => ({ ...prev, seatTypeId: seat.seat_type_id }));
+          setFormData(prev => ({ ...prev, seatTypeIds: [seat.seat_type_id] }));
         }
       } else {
         setNewStudentData(prev => ({ ...prev, assignedSeatId: '' }));
@@ -204,7 +223,7 @@ export default function BillingPage() {
     setNewStudentData(prev => ({ ...prev, assignedSeatId: seatId }));
     const seat = availableSeats.find(s => s.id === seatId);
     if (seat && seat.seat_type_id) {
-      setFormData(prev => ({ ...prev, seatTypeId: seat.seat_type_id }));
+      setFormData(prev => ({ ...prev, seatTypeIds: [seat.seat_type_id] }));
     }
   };
 
@@ -213,38 +232,57 @@ export default function BillingPage() {
     if (selectedStudentDetails) {
       const studentSeatType = seatTypes.find(st => st.name === selectedStudentDetails.seat_type_name);
       if (studentSeatType) {
-        setFormData(prev => ({ ...prev, seatTypeId: studentSeatType.id }));
+        setFormData(prev => ({ ...prev, seatTypeIds: [studentSeatType.id] }));
       } else {
-        setFormData(prev => ({ ...prev, seatTypeId: '' }));
+        setFormData(prev => ({ ...prev, seatTypeIds: [] }));
       }
     } else {
-      setFormData(prev => ({ ...prev, seatTypeId: '' }));
+      setFormData(prev => ({ ...prev, seatTypeIds: [] }));
     }
   }, [selectedStudentDetails, seatTypes]);
 
-  // Track the currently selected seat type details in the dropdown selector
-  useEffect(() => {
-    if (formData.seatTypeId) {
-      const st = seatTypes.find(s => s.id === formData.seatTypeId);
-      setSelectedSeatTypeDetails(st || null);
-    } else {
-      setSelectedSeatTypeDetails(null);
-    }
-  }, [formData.seatTypeId, seatTypes]);
+  const selectedSeatTypesList = useMemo(() => {
+    return seatTypes.filter((st: any) => formData.seatTypeIds.includes(st.id));
+  }, [seatTypes, formData.seatTypeIds]);
 
-  const calculateTotalBill = (): number => {
+  const calculateSubtotal = (): number => {
     const planPrice = selectedPlanDetails ? Number(selectedPlanDetails.price) : 0;
     const duration = selectedPlanDetails ? Number(selectedPlanDetails.duration_months) : 1;
-    const seatPrice = selectedSeatTypeDetails ? Number(selectedSeatTypeDetails.base_price) : 0;
+    const seatPriceSum = selectedSeatTypesList.reduce((sum: number, st: any) => sum + (Number(st.base_price) || 0), 0);
+    return planPrice + (seatPriceSum * duration);
+  };
+
+  const calculateTotalBill = (): number => {
+    const subtotal = calculateSubtotal();
     const discount = Number(formData.discount) || 0;
-    const total = planPrice + (seatPrice * duration) - discount;
+    const total = subtotal - discount;
     return total > 0 ? total : 0;
+  };
+
+  const calculateDues = (): number => {
+    const total = calculateTotalBill();
+    const paid = Number(formData.amountPaid) || 0;
+    const due = total - paid;
+    return due > 0 ? due : 0;
+  };
+
+  const handleBranchChange = async (branchId: string) => {
+    setNewStudentData(prev => ({ ...prev, branchId, floorId: '', roomId: '', assignedSeatId: '' }));
+    try {
+      const floorsRes = await apiClient.get(`/admin/floors?branchId=${branchId}`);
+      setFloors(floorsRes.data.floors);
+      if (floorsRes.data.floors.length > 0) {
+        setNewStudentData(prev => ({ ...prev, floorId: floorsRes.data.floors[0].id }));
+      }
+    } catch (e) {
+      console.error(e);
+    }
   };
 
   useEffect(() => {
     const total = calculateTotalBill();
     setFormData(prev => ({ ...prev, amountPaid: total }));
-  }, [selectedPlanDetails, selectedSeatTypeDetails, formData.discount]);
+  }, [selectedPlanDetails, selectedSeatTypesList, formData.discount]);
 
   const fetchInitialData = async () => {
     try {
@@ -449,7 +487,7 @@ export default function BillingPage() {
         <body>
           <div class="receipt">
             <div class="header">
-              <h2>STUDENT LIBRARY</h2>
+              <h2>${invoice.branch_name ? String(invoice.branch_name).toUpperCase() : 'STUDYNEST STUDY CENTRE'}</h2>
               <p>Tax Invoice / Payment Receipt</p>
             </div>
             <div class="row"><span>TXN ID:</span><span>${invoice.transaction_id}</span></div>
@@ -472,7 +510,7 @@ export default function BillingPage() {
             ${invoice.remarks ? `<div class="row"><span>Remarks:</span><span>${invoice.remarks}</span></div>` : ''}
             <div class="footer">
               <p>Thank you for your membership!</p>
-              <p>Powered by Student Library Management System</p>
+              <p>Powered by StudyNest Operations Platform</p>
             </div>
           </div>
           <script>
@@ -504,7 +542,8 @@ export default function BillingPage() {
           password: newStudentData.password && newStudentData.password.trim() !== '' ? newStudentData.password : undefined,
         } : null,
         planId: formData.planId,
-        seatTypeId: formData.seatTypeId || null,
+        seatTypeId: formData.seatTypeIds.length > 0 ? formData.seatTypeIds[0] : null,
+        seatTypeIds: formData.seatTypeIds,
         discount: Number(formData.discount) || 0,
         amountPaid: Number(formData.amountPaid),
         paymentMode: formData.paymentMode,
@@ -586,55 +625,53 @@ export default function BillingPage() {
     return true;
   });
 
-  const calculateDues = (): number => {
-    const total = calculateTotalBill();
-    const due = total - formData.amountPaid;
-    return due > 0 ? due : 0;
-  };
-
   return (
     <div className="space-y-8">
       {/* 1. Header Navigation Tabs */}
-      <div className={`flex border-b gap-4 ${isDark ? 'border-white/5' : 'border-neutral-200'}`}>
+      <div className="flex flex-wrap items-center gap-3">
         <button
           onClick={() => setActiveTab('collect')}
-          className={`pb-4 text-sm font-semibold border-b-2 transition-all cursor-pointer ${
-            activeTab === 'collect' 
-              ? (isDark ? 'border-primary text-white' : 'border-primary text-neutral-900')
-              : (isDark ? 'border-transparent text-slate-400 hover:text-white' : 'border-transparent text-neutral-500 hover:text-neutral-800')
+          className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer shadow-sm ${
+            activeTab === 'collect'
+              ? 'bg-[#D8F0EC] text-[#123D43] border border-[#DCE8E5] dark:bg-[#285A5B] dark:text-[#EDF7F5] dark:border-[#315057]'
+              : 'bg-white dark:bg-[#193138] text-[#526A6D] dark:text-[#B4CAC7] border border-[#DCE8E5] dark:border-[#315057] hover:bg-[#EDF4F2] dark:hover:bg-[#203A41]'
           }`}
         >
-          Collect Fee Desk
+          <CreditCard className="w-4 h-4" />
+          <span>Collect Fee Desk</span>
         </button>
         <button
           onClick={() => setActiveTab('logs')}
-          className={`pb-4 text-sm font-semibold border-b-2 transition-all cursor-pointer ${
-            activeTab === 'logs' 
-              ? (isDark ? 'border-primary text-white' : 'border-primary text-neutral-900')
-              : (isDark ? 'border-transparent text-slate-400 hover:text-white' : 'border-transparent text-neutral-500 hover:text-neutral-800')
+          className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer shadow-sm ${
+            activeTab === 'logs'
+              ? 'bg-[#D8F0EC] text-[#123D43] border border-[#DCE8E5] dark:bg-[#285A5B] dark:text-[#EDF7F5] dark:border-[#315057]'
+              : 'bg-white dark:bg-[#193138] text-[#526A6D] dark:text-[#B4CAC7] border border-[#DCE8E5] dark:border-[#315057] hover:bg-[#EDF4F2] dark:hover:bg-[#203A41]'
           }`}
         >
-          Transaction Logs
+          <FileText className="w-4 h-4" />
+          <span>Transaction Logs</span>
         </button>
         <button
           onClick={() => setActiveTab('plans')}
-          className={`pb-4 text-sm font-semibold border-b-2 transition-all cursor-pointer ${
-            activeTab === 'plans' 
-              ? (isDark ? 'border-primary text-white' : 'border-primary text-neutral-900')
-              : (isDark ? 'border-transparent text-slate-400 hover:text-white' : 'border-transparent text-neutral-500 hover:text-neutral-800')
+          className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer shadow-sm ${
+            activeTab === 'plans'
+              ? 'bg-[#D8F0EC] text-[#123D43] border border-[#DCE8E5] dark:bg-[#285A5B] dark:text-[#EDF7F5] dark:border-[#315057]'
+              : 'bg-white dark:bg-[#193138] text-[#526A6D] dark:text-[#B4CAC7] border border-[#DCE8E5] dark:border-[#315057] hover:bg-[#EDF4F2] dark:hover:bg-[#203A41]'
           }`}
         >
-          Pricing Plans Catalog
+          <Tag className="w-4 h-4" />
+          <span>Pricing Plans Catalog</span>
         </button>
         <button
           onClick={() => setActiveTab('seat-types')}
-          className={`pb-4 text-sm font-semibold border-b-2 transition-all cursor-pointer ${
-            activeTab === 'seat-types' 
-              ? (isDark ? 'border-primary text-white' : 'border-primary text-neutral-900')
-              : (isDark ? 'border-transparent text-slate-400 hover:text-white' : 'border-transparent text-neutral-500 hover:text-neutral-800')
+          className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer shadow-sm ${
+            activeTab === 'seat-types'
+              ? 'bg-[#D8F0EC] text-[#123D43] border border-[#DCE8E5] dark:bg-[#285A5B] dark:text-[#EDF7F5] dark:border-[#315057]'
+              : 'bg-white dark:bg-[#193138] text-[#526A6D] dark:text-[#B4CAC7] border border-[#DCE8E5] dark:border-[#315057] hover:bg-[#EDF4F2] dark:hover:bg-[#203A41]'
           }`}
         >
-          Seat Types Catalog
+          <Armchair className="w-4 h-4" />
+          <span>Seat Types Catalog</span>
         </button>
       </div>
 
@@ -658,95 +695,197 @@ export default function BillingPage() {
 
       {/* 3. Dynamic Tab panels */}
       {activeTab === 'collect' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Collection Form card */}
-          <div className="lg:col-span-2 p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl backdrop-blur-md">
-            <h3 className="text-lg font-bold text-white mb-6 flex items-center gap-2">
-              <Receipt className="w-5 h-5 text-primary" /> Log Desk Collection
-            </h3>
-            
-            <form onSubmit={handleCollectFee} className="space-y-5 text-slate-300">
-              <div className="flex items-center gap-2 mb-4 bg-white/2 p-3 rounded-xl border border-white/5">
-                <input
-                  type="checkbox"
-                  id="isNewStudent"
-                  checked={isNewStudent}
-                  onChange={(e) => setIsNewStudent(e.target.checked)}
-                  className="accent-primary w-4 h-4 cursor-pointer"
-                />
-                <label htmlFor="isNewStudent" className="text-xs text-slate-200 font-bold uppercase tracking-wider cursor-pointer">
-                  Is New Student? (Register & Allocate Seat Inline)
-                </label>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Collection Form card (Left Column: span 7) */}
+          <div className="lg:col-span-7 p-6 sm:p-7 rounded-3xl bg-white dark:bg-slate-900/60 border border-slate-100 dark:border-white/5 shadow-xl backdrop-blur-md">
+            {/* Header */}
+            <div className="flex items-center gap-3.5 mb-6">
+              <div className="w-12 h-12 rounded-2xl bg-purple-100 dark:bg-purple-900/50 flex items-center justify-center text-primary dark:text-purple-300 shrink-0 shadow-sm border border-purple-200/40 dark:border-purple-800">
+                <Receipt className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-tight">
+                  Log Desk Collection
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mt-0.5">
+                  Record a new payment for a student.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleCollectFee} className="space-y-5">
+              {/* Segmented Mode Switcher */}
+              <div className="grid grid-cols-2 gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => setIsNewStudent(false)}
+                  className={`p-3.5 rounded-2xl flex items-center justify-center sm:justify-start gap-3 transition-all cursor-pointer border-2 ${
+                    !isNewStudent
+                      ? 'bg-[#EDF4F2] dark:bg-[#203A41] border-[#187F83] dark:border-[#53D6D0] text-[#172C30] dark:text-[#EDF7F5] shadow-sm'
+                      : 'bg-white dark:bg-[#14282E] border-[#DCE8E5] dark:border-[#315057] text-[#526A6D] dark:text-[#B4CAC7] hover:bg-[#EDF4F2]/50'
+                  }`}
+                >
+                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    !isNewStudent ? 'bg-[#187F83] text-white shadow-sm' : 'bg-[#EDF4F2] dark:bg-[#203A41] text-[#718589] dark:text-[#91AAA7]'
+                  }`}>
+                    <Users className="w-5 h-5" />
+                  </div>
+                  <div className="text-left">
+                    <div className="font-bold text-xs sm:text-sm text-[#172C30] dark:text-[#EDF7F5]">Existing Student</div>
+                    <div className="text-[11px] text-[#718589] dark:text-[#91AAA7]">(Select from list)</div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsNewStudent(true)}
+                  className={`p-3.5 rounded-2xl flex items-center justify-center sm:justify-start gap-3 transition-all cursor-pointer border-2 ${
+                    isNewStudent
+                      ? 'bg-[#EDF4F2] dark:bg-[#203A41] border-[#187F83] dark:border-[#53D6D0] text-[#172C30] dark:text-[#EDF7F5] shadow-sm'
+                      : 'bg-white dark:bg-[#14282E] border-[#DCE8E5] dark:border-[#315057] text-[#526A6D] dark:text-[#B4CAC7] hover:bg-[#EDF4F2]/50'
+                  }`}
+                >
+                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    isNewStudent ? 'bg-[#187F83] text-white shadow-sm' : 'bg-[#EDF4F2] dark:bg-[#203A41] text-[#718589] dark:text-[#91AAA7]'
+                  }`}>
+                    <UserPlus className="w-5 h-5" />
+                  </div>
+                  <div className="text-left">
+                    <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">New Student</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">(Register & Pay)</div>
+                  </div>
+                </button>
               </div>
 
-              {isNewStudent ? (
-                <div className="p-4 bg-slate-950 border border-white/5 rounded-2xl space-y-4">
-                  <span className="text-[10px] font-bold text-primary uppercase tracking-wider flex items-center gap-1.5">
-                    <User className="w-3.5 h-3.5" /> New Student Profile Info
-                  </span>
-                  
+              {/* Mode A: Existing Student Row */}
+              {!isNewStudent ? (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                    Select Student <span className="text-rose-500">*</span>
+                  </label>
+                  <SearchableSelect
+                    value={formData.studentId}
+                    onChange={(val) => setFormData(prev => ({ ...prev, studentId: val }))}
+                    disabled={students.length === 0}
+                    options={students.map(s => ({
+                      value: s.id,
+                      label: `${s.name} (${s.student_id_card})${Number(s.current_due_amount) > 0 ? ` — ⚠️ Due: ₹${Number(s.current_due_amount).toLocaleString()}` : ''}`
+                    }))}
+                    placeholder={students.length > 0 ? "Search student by name or ID..." : "No Registered Students"}
+                  />
+                </div>
+              ) : (
+                /* Mode B: Inline Student Registration Form */
+                <div className="p-4 sm:p-5 bg-slate-50/80 dark:bg-slate-950/60 border border-purple-200/60 dark:border-purple-900/40 rounded-2xl space-y-4">
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-200/60 dark:border-white/5">
+                    <span className="text-xs font-bold text-primary dark:text-purple-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <User className="w-4 h-4" /> New Student Profile Info
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">All marked fields required</span>
+                  </div>
+
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1">
-                      <label className="text-[9px] font-bold text-slate-400 uppercase">Full Name</label>
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                        Full Name <span className="text-rose-500">*</span>
+                      </label>
                       <input
                         type="text"
                         required
                         value={newStudentData.name}
                         onChange={(e) => setNewStudentData(prev => ({ ...prev, name: e.target.value }))}
-                        className="w-full bg-slate-900 border border-white/5 rounded-lg px-2.5 py-2 text-xs text-white"
-                        placeholder="Rohan Verma"
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+                        placeholder="e.g. Rohan Verma"
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[9px] font-bold text-slate-400 uppercase">Mobile Number</label>
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                        Mobile Number <span className="text-rose-500">*</span>
+                      </label>
                       <input
                         type="text"
                         required
                         value={newStudentData.mobile}
                         onChange={(e) => setNewStudentData(prev => ({ ...prev, mobile: e.target.value }))}
-                        className="w-full bg-slate-900 border border-white/5 rounded-lg px-2.5 py-2 text-xs text-white"
-                        placeholder="+919876543210"
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+                        placeholder="+91 98765 43210"
                       />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1">
-                      <label className="text-[9px] font-bold text-slate-400 uppercase">Email Address</label>
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                        Email Address
+                      </label>
                       <input
                         type="email"
                         value={newStudentData.email}
                         onChange={(e) => setNewStudentData(prev => ({ ...prev, email: e.target.value }))}
-                        className="w-full bg-slate-900 border border-white/5 rounded-lg px-2.5 py-2 text-xs text-white"
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary"
                         placeholder="rohan@gmail.com"
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[9px] font-bold text-slate-400 uppercase">Emergency Contact</label>
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                        Emergency Contact <span className="text-rose-500">*</span>
+                      </label>
                       <input
                         type="text"
                         required
                         value={newStudentData.emergencyContact}
                         onChange={(e) => setNewStudentData(prev => ({ ...prev, emergencyContact: e.target.value }))}
-                        className="w-full bg-slate-900 border border-white/5 rounded-lg px-2.5 py-2 text-xs text-white"
-                        placeholder="Guardian Contact"
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+                        placeholder="Parent / Guardian Mobile"
                       />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1">
-                      <label className="text-[9px] font-bold text-slate-400 uppercase">Aadhaar (ID) Number</label>
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                        Aadhaar (ID) Number
+                      </label>
                       <input
                         type="text"
                         value={newStudentData.aadhaarNumber}
                         onChange={(e) => setNewStudentData(prev => ({ ...prev, aadhaarNumber: e.target.value }))}
-                        className="w-full bg-slate-900 border border-white/5 rounded-lg px-2.5 py-2 text-xs text-white"
-                        placeholder="12-digit Aadhaar Card"
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+                        placeholder="12-digit Aadhaar Number"
                       />
                     </div>
+                    {isSuperAdmin && branches.length > 1 ? (
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                          Select Branch <span className="text-rose-500">*</span>
+                        </label>
+                        <SearchableSelect
+                          value={newStudentData.branchId}
+                          onChange={(val) => handleBranchChange(val)}
+                          options={branches.map(b => ({ value: b.id, label: b.name }))}
+                          placeholder="Select Branch"
+                        />
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                          Assign Shift
+                        </label>
+                        <SearchableSelect
+                          value={newStudentData.assignedShiftId}
+                          onChange={(val) => setNewStudentData(prev => ({ ...prev, assignedShiftId: val }))}
+                          options={shifts.map(s => ({ value: s.id, label: s.name }))}
+                          placeholder="Select Shift"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {isSuperAdmin && branches.length > 1 && (
                     <div className="space-y-1">
-                      <label className="text-[9px] font-bold text-slate-400 uppercase">Assign Shift</label>
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                        Assign Shift
+                      </label>
                       <SearchableSelect
                         value={newStudentData.assignedShiftId}
                         onChange={(val) => setNewStudentData(prev => ({ ...prev, assignedShiftId: val }))}
@@ -754,51 +893,51 @@ export default function BillingPage() {
                         placeholder="Select Shift"
                       />
                     </div>
-                  </div>
+                  )}
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1">
-                      <label className="text-[9px] font-bold text-slate-400 uppercase">Permanent Address</label>
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                        Permanent Address
+                      </label>
                       <textarea
                         value={newStudentData.address}
                         onChange={(e) => setNewStudentData(prev => ({ ...prev, address: e.target.value }))}
-                        className="w-full bg-slate-900 border border-white/5 rounded-lg px-2.5 py-1.5 text-xs text-white h-12"
-                        placeholder="Student full residential address details"
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary h-11 resize-none"
+                        placeholder="Student full residential address"
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[9px] font-bold text-slate-400 uppercase">Login Password (Optional)</label>
+                      <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                        Login Password (Optional)
+                      </label>
                       <div className="relative">
                         <input
                           type={showPassword ? "text" : "password"}
                           value={newStudentData.password}
                           onChange={(e) => setNewStudentData(prev => ({ ...prev, password: e.target.value }))}
-                          className="w-full bg-slate-900 border border-white/5 rounded-lg pl-2.5 pr-9 py-2 text-xs text-white h-12"
+                          className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl pl-3 pr-9 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary h-11"
                           placeholder="Defaults to password123"
                         />
                         <button
                           type="button"
                           onClick={() => setShowPassword(!showPassword)}
-                          className="absolute inset-y-0 right-0 flex items-center pr-2.5 text-slate-400 hover:text-white cursor-pointer"
+                          className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
                         >
-                          {showPassword ? (
-                            <EyeOff className="w-3.5 h-3.5" />
-                          ) : (
-                            <Eye className="w-3.5 h-3.5" />
-                          )}
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                         </button>
                       </div>
                     </div>
                   </div>
 
                   {/* Seat allocation wizard */}
-                  <div className="p-3 bg-white/2 rounded-xl border border-white/5 space-y-2">
-                    <span className="text-[9px] font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1">
-                      <Building className="w-3 h-3" /> Space Desk Assignment
+                  <div className="p-3.5 bg-purple-50/50 dark:bg-slate-900/50 rounded-xl border border-purple-100 dark:border-white/5 space-y-2.5">
+                    <span className="text-[10px] font-bold text-purple-700 dark:text-purple-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Building className="w-3.5 h-3.5" /> Workspace Seat Allocation Wizard
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div>
-                        <label className="text-[8px] font-bold text-slate-400 uppercase">Floor</label>
+                        <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Floor</label>
                         <SearchableSelect
                           value={newStudentData.floorId}
                           onChange={(val) => setNewStudentData(prev => ({ ...prev, floorId: val }))}
@@ -808,7 +947,7 @@ export default function BillingPage() {
                         />
                       </div>
                       <div>
-                        <label className="text-[8px] font-bold text-slate-400 uppercase">Room</label>
+                        <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Room</label>
                         <SearchableSelect
                           value={newStudentData.roomId}
                           onChange={(val) => setNewStudentData(prev => ({ ...prev, roomId: val }))}
@@ -819,7 +958,7 @@ export default function BillingPage() {
                         />
                       </div>
                       <div>
-                        <label className="text-[8px] font-bold text-slate-400 uppercase">Seat</label>
+                        <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Seat (Vacant only)</label>
                         <SearchableSelect
                           value={newStudentData.assignedSeatId}
                           onChange={(val) => handleNewStudentSeatChange(val)}
@@ -832,248 +971,317 @@ export default function BillingPage() {
                     </div>
                   </div>
                 </div>
-              ) : (
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Select Student</label>
-                  <SearchableSelect
-                    value={formData.studentId}
-                    onChange={(val) => setFormData(prev => ({ ...prev, studentId: val }))}
-                    disabled={students.length === 0}
-                    options={students.map(s => ({ value: s.id, label: `${s.name} (${s.student_id_card})` }))}
-                    placeholder={students.length > 0 ? "Select Student" : "No Registered Students"}
-                  />
-                </div>
               )}
 
               {/* Pricing Plan & Amenities Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Select Subscription Plan</label>
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Select Subscription Plan
+                  </label>
                   <SearchableSelect
                     value={formData.planId}
                     onChange={(val) => setFormData(prev => ({ ...prev, planId: val }))}
                     disabled={plans.length === 0}
-                    options={plans.map(p => ({ value: p.id, label: `${p.name} (₹${p.price})` }))}
+                    options={plans.map(p => ({ value: p.id, label: `${p.name} (₹${Number(p.price).toFixed(2)})` }))}
                     placeholder={plans.length > 0 ? "Select Subscription Plan" : "No Plans Configured"}
                   />
                 </div>
+
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Select Seat Type Amenities (Add-On)</label>
-                  <SearchableSelect
-                    value={formData.seatTypeId}
-                    onChange={(val) => setFormData(prev => ({ ...prev, seatTypeId: val }))}
-                    options={[
-                      { value: '', label: 'None / Base Seat Only' },
-                      ...seatTypes.map(st => ({ value: st.id, label: `${st.name} (₹${st.base_price}/mo)` }))
-                    ]}
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Select Seat Type Amenities (Add-on)
+                  </label>
+                  <MultiSearchableSelect
+                    value={formData.seatTypeIds}
+                    onChange={(vals: string[]) => setFormData(prev => ({ ...prev, seatTypeIds: vals }))}
+                    options={seatTypes.map(st => ({
+                      value: st.id,
+                      label: st.name,
+                      sublabel: `₹${Number(st.base_price).toFixed(2)}/mo`
+                    }))}
                     placeholder="Select Seat Type Amenities"
                   />
                 </div>
               </div>
 
-              {/* Discount & Amount Paid Grid */}
+              {/* Discount Amount & Amount Paid Grid */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Discount Amount (₹)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={formData.discount}
-                    onChange={(e) => setFormData(prev => ({ ...prev, discount: Number(e.target.value) }))}
-                    className="w-full bg-slate-950 border border-white/5 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
-                    placeholder="e.g. 150"
-                  />
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Discount Amount (₹)
+                  </label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                      <Tag className="w-4 h-4" />
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      value={formData.discount}
+                      onChange={(e) => setFormData(prev => ({ ...prev, discount: e.target.value === '' ? '' : Number(e.target.value) }))}
+                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-white/10 rounded-2xl pl-9 pr-3 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+                      placeholder="0"
+                    />
+                  </div>
                 </div>
+
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Amount Paid (₹)</label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    value={formData.amountPaid}
-                    onChange={(e) => setFormData(prev => ({ ...prev, amountPaid: Number(e.target.value) }))}
-                    className="w-full bg-slate-950 border border-white/5 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
-                  />
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                    Amount Paid (₹) <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                      <IndianRupee className="w-4 h-4" />
+                    </div>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      value={formData.amountPaid}
+                      onChange={(e) => setFormData(prev => ({ ...prev, amountPaid: e.target.value === '' ? '' : Number(e.target.value) }))}
+                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-white/10 rounded-2xl pl-9 pr-3 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary font-bold font-mono"
+                      placeholder="0"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* Payment Mode & Remarks */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Payment Mode</label>
-                  <SearchableSelect
-                    value={formData.paymentMode}
-                    onChange={(val) => setFormData(prev => ({ ...prev, paymentMode: val }))}
-                    options={[
-                      { value: 'cash', label: 'Cash Ledger' },
-                      { value: 'upi', label: 'UPI Auto-pay / QR Code' },
-                      { value: 'card', label: 'Credit / Debit Card' },
-                      { value: 'bank_transfer', label: 'Net Banking / NEFT' },
-                      { value: 'cheque', label: 'Physical Cheque' }
-                    ]}
-                    placeholder="Select Payment Mode"
-                    direction="up"
-                  />
+              {/* Payment Mode (Horizontal Segmented Selector) */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Payment Mode
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {[
+                    { id: 'cash', label: 'Cash', icon: Wallet },
+                    { id: 'upi', label: 'UPI', icon: QrCode },
+                    { id: 'card', label: 'Card', icon: CreditCard },
+                    { id: 'bank_transfer', label: 'Bank Transfer', icon: Building2 },
+                  ].map((mode) => {
+                    const IconComp = mode.icon;
+                    const isSelected = formData.paymentMode === mode.id;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => setFormData(prev => ({ ...prev, paymentMode: mode.id }))}
+                        className={`py-2.5 px-3 rounded-2xl border text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-purple-100 dark:bg-purple-950/60 border-primary dark:border-purple-500 text-primary dark:text-purple-300 shadow-sm'
+                            : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200/80 dark:border-white/5 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <IconComp className="w-4 h-4 shrink-0" />
+                        <span>{mode.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Remarks / Billing Notes</label>
+              </div>
+
+              {/* Remarks / Billing Notes */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Remarks / Billing Notes <span className="text-slate-400 font-normal">(Optional)</span>
+                </label>
+                <div className="relative">
+                  <div className="absolute top-3 left-3 pointer-events-none text-slate-400">
+                    <MessageSquare className="w-4 h-4" />
+                  </div>
                   <textarea
                     value={formData.remarks}
                     onChange={(e) => setFormData(prev => ({ ...prev, remarks: e.target.value }))}
-                    className="w-full bg-slate-950 border border-white/5 rounded-xl px-3 py-2 text-xs text-white focus:outline-none h-10"
+                    rows={2}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-white/10 rounded-2xl pl-9 pr-3 py-2.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary resize-none"
                     placeholder="e.g. Paid cash to Raj, balance pending..."
                   />
                 </div>
               </div>
 
+              {/* Submit Button */}
               <button
                 type="submit"
-                disabled={!isNewStudent && students.length === 0}
-                className="w-full py-3 bg-gradient-to-r from-primary to-accent-pink text-white text-xs font-semibold rounded-xl hover:opacity-95 shadow-[0_4px_12px_rgba(168,85,247,0.2)] cursor-pointer disabled:opacity-50"
+                disabled={!isNewStudent && !formData.studentId}
+                className="w-full py-3.5 bg-gradient-to-r from-[#123D43] to-[#187F83] text-white text-xs sm:text-sm font-bold rounded-2xl hover:opacity-95 shadow-md cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2 transition-all"
               >
-                Submit Payment & Dispatch Email Receipt
+                <CreditCard className="w-4 h-4" />
+                <span>Record Payment & Generate Receipt</span>
+                <ArrowRight className="w-4 h-4" />
               </button>
             </form>
           </div>
 
-          {/* Checkout Invoice calculations box */}
-          <div className="p-6 rounded-3xl bg-slate-900/50 border border-white/10 shadow-2xl backdrop-blur-md space-y-6 flex flex-col justify-between relative overflow-hidden">
-            {/* Ambient Background Glow */}
-            <div className="absolute -top-24 -right-24 w-48 h-48 rounded-full bg-primary/10 blur-3xl pointer-events-none" />
-
-            <div className="space-y-6">
-              {/* Header */}
-              <div className="flex items-center justify-between pb-4 border-b border-white/5">
-                <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Receipt className="w-4.5 h-4.5 text-primary" /> 
-                  <span>Invoice Summary</span>
+          {/* Right Column: Live Sticky Invoice Preview (span 5) */}
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900/60 border border-slate-100 dark:border-white/5 rounded-3xl p-6 sm:p-7 shadow-xl backdrop-blur-md sticky top-6 space-y-6">
+            {/* Header */}
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-white/5">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-purple-100 dark:bg-purple-900/40 flex items-center justify-center text-primary dark:text-purple-300">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <h4 className="text-base font-bold text-slate-900 dark:text-white">
+                  Invoice Preview
                 </h4>
-                <span className="px-2.5 py-0.5 text-[9px] font-extrabold tracking-wider bg-primary/10 border border-primary/20 text-primary rounded-full uppercase">
-                  Estimate Slip
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReceiptPreviewModal(true)}
+                className="px-3.5 py-1.5 rounded-xl bg-purple-50 dark:bg-purple-950/40 text-primary dark:text-purple-300 text-xs font-semibold border border-purple-200/60 dark:border-purple-800 hover:bg-purple-100 dark:hover:bg-purple-900/60 transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Preview Receipt</span>
+              </button>
+            </div>
+
+            {/* Slip Container */}
+            <div className="space-y-4">
+              {/* Brand Header */}
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-[#E7F5F1] dark:bg-[#168B89]/25 flex items-center justify-center text-[#168B89] dark:text-[#55D0C6] shadow-sm border border-[#DCEBE6] dark:border-[#315057]">
+                    <BookOpen className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-black text-slate-900 dark:text-white tracking-tight">StudyNest</h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Fee Invoice</p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  Active
                 </span>
               </div>
 
-              {selectedPlanDetails ? (
-                <div className="space-y-6">
-                  {/* Billed To / Student Details Section */}
-                  <div className="p-4 rounded-2xl bg-white/2 border border-white/5 space-y-3">
-                    <h5 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-                      <User className="w-3.5 h-3.5 text-slate-500" /> Billed To Student
-                    </h5>
-                    <div className="space-y-2 text-xs">
-                      <div className="flex justify-between">
-                        <span className="text-slate-450">Name:</span>
-                        <span className="font-semibold text-white">
-                          {isNewStudent ? (newStudentData.name || 'New Student') : (selectedStudentDetails?.name || '—')}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-450">Assigned Seat:</span>
-                        <span className="font-semibold text-white flex items-center gap-1">
-                          <Armchair className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          {isNewStudent ? (
-                            availableSeats.find(s => s.id === newStudentData.assignedSeatId)?.seat_number ? (
-                              `Seat ${availableSeats.find(s => s.id === newStudentData.assignedSeatId)?.seat_number}`
-                            ) : 'No seat assigned'
-                          ) : (
-                            selectedStudentDetails?.seat_number ? (
-                              `${selectedStudentDetails.seat_number} (${selectedStudentDetails.seat_type_name || 'Standard'})`
-                            ) : (
-                              'No seat assigned'
-                            )
-                          )}
-                        </span>
-                      </div>
-                    </div>
+              {/* Metadata Definition List */}
+              <div className="space-y-2 text-xs py-3 border-y border-slate-100 dark:border-white/5 font-medium">
+                <div className="grid grid-cols-12 gap-2">
+                  <span className="col-span-4 text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-slate-400" /> Student Name
+                  </span>
+                  <span className="col-span-8 text-slate-900 dark:text-white font-bold truncate">
+                    : {isNewStudent ? (newStudentData.name || 'New Student') : (selectedStudentDetails?.name || '—')}
+                  </span>
+                </div>
+                <div className="grid grid-cols-12 gap-2">
+                  <span className="col-span-4 text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <CreditCard className="w-3.5 h-3.5 text-slate-400" /> Student ID
+                  </span>
+                  <span className="col-span-8 text-slate-900 dark:text-white font-bold font-mono">
+                    : {isNewStudent ? 'STU-AutoGenerated' : (selectedStudentDetails?.student_id_card || '—')}
+                  </span>
+                </div>
+                <div className="grid grid-cols-12 gap-2">
+                  <span className="col-span-4 text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <Building className="w-3.5 h-3.5 text-slate-400" /> Branch
+                  </span>
+                  <span className="col-span-8 text-slate-900 dark:text-white font-bold truncate">
+                    : {(user as any)?.branchName || (branches.find(b => b.id === (isNewStudent ? newStudentData.branchId : selectedStudentDetails?.branch_id))?.name) || 'Downtown Library'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-12 gap-2">
+                  <span className="col-span-4 text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400" /> Date
+                  </span>
+                  <span className="col-span-8 text-slate-900 dark:text-white font-bold">
+                    : {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                  </span>
+                </div>
+              </div>
+
+              {/* Itemized Table */}
+              <div className="space-y-3">
+                <div className="flex justify-between items-center text-xs font-bold text-slate-500 dark:text-slate-400 pb-2 border-b border-slate-100 dark:border-white/5">
+                  <span>Description</span>
+                  <span>Amount (₹)</span>
+                </div>
+
+                <div className="space-y-2 text-xs">
+                  {/* Plan Line */}
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-800 dark:text-slate-200 font-medium">
+                      {selectedPlanDetails ? `${selectedPlanDetails.name} Subscription` : 'Subscription Plan'}
+                    </span>
+                    <span className="font-semibold text-slate-900 dark:text-white font-mono">
+                      {selectedPlanDetails ? Number(selectedPlanDetails.price).toLocaleString() : '0'}
+                    </span>
                   </div>
 
-                  {/* Line Items Breakdown */}
-                  <div className="space-y-3.5">
-                    <h5 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Line Items</h5>
-                    
-                    {/* Item 1: Plan */}
-                    <div className="flex justify-between items-start text-xs">
-                      <div className="space-y-0.5">
-                        <span className="font-semibold text-white block">{selectedPlanDetails.name}</span>
-                        <span className="text-[10px] text-slate-400 font-medium block">Subscription plan • {selectedPlanDetails.duration_months} Month(s)</span>
-                      </div>
-                      <span className="font-mono text-white font-semibold">₹{Number(selectedPlanDetails.price).toLocaleString()}</span>
-                    </div>
-
-                    {/* Item 2: Add-On (if selected) */}
-                    {selectedSeatTypeDetails && (
-                      <div className="flex justify-between items-start text-xs pt-1.5 border-t border-white/5">
-                        <div className="space-y-0.5">
-                          <span className="font-semibold text-white block">{selectedSeatTypeDetails.name}</span>
-                          <span className="text-[10px] text-slate-400 font-medium block">Seat amenity add-on • ₹{Number(selectedSeatTypeDetails.base_price).toLocaleString()}/mo</span>
-                        </div>
-                        <span className="font-mono text-white font-semibold">
-                          ₹{(Number(selectedSeatTypeDetails.base_price) * Number(selectedPlanDetails.duration_months)).toLocaleString()}
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Discount Line (if any) */}
-                    {Number(formData.discount) > 0 && (
-                      <div className="flex justify-between items-start text-xs pt-1.5 border-t border-white/5 text-rose-450">
-                        <div className="space-y-0.5">
-                          <span className="font-semibold block">Discount applied</span>
-                          <span className="text-[10px] text-slate-400 block font-medium">Coupon/Custom adjustment</span>
-                        </div>
-                        <span className="font-mono font-bold">-₹{Number(formData.discount).toLocaleString()}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Ledger Breakdown Calculations */}
-                  <div className="pt-4 border-t border-white/5 space-y-3.5">
-                    {/* Invoice Bill Total */}
-                    <div className="flex justify-between items-center py-2.5 px-3 bg-gradient-to-r from-primary/10 to-accent-pink/5 border border-primary/20 rounded-xl">
-                      <span className="text-xs font-bold text-slate-200">Total Invoice Bill:</span>
-                      <span className="font-mono text-base font-extrabold text-white bg-gradient-to-r from-primary to-accent-pink bg-clip-text text-transparent">
-                        ₹{calculateTotalBill().toLocaleString()}
+                  {/* Amenities Add-ons */}
+                  {selectedSeatTypesList.map((st: any) => (
+                    <div key={st.id} className="flex justify-between items-center">
+                      <span className="text-slate-800 dark:text-slate-200 font-medium">{st.name}</span>
+                      <span className="font-semibold text-slate-900 dark:text-white font-mono">
+                        {(Number(st.base_price) * Number(selectedPlanDetails?.duration_months || 1)).toLocaleString()}
                       </span>
                     </div>
+                  ))}
 
-                    {/* Amount Paid Now */}
-                    <div className="flex justify-between items-center text-xs">
-                      <span className="text-slate-450">Amount Paid Now:</span>
-                      <span className="font-mono font-bold text-emerald-400">
+                  {/* Subtotal */}
+                  <div className="flex justify-between items-center pt-2 border-t border-slate-100 dark:border-white/5">
+                    <span className="text-slate-600 dark:text-slate-400 font-medium">Subtotal</span>
+                    <span className="font-bold text-slate-900 dark:text-white font-mono">
+                      ₹{calculateSubtotal().toLocaleString()}
+                    </span>
+                  </div>
+
+                  {/* Discount */}
+                  {Number(formData.discount) > 0 && (
+                    <div className="flex justify-between items-center text-rose-500 font-medium">
+                      <span>Discount</span>
+                      <span className="font-bold font-mono">- ₹{Number(formData.discount).toLocaleString()}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Total Payable Strip */}
+                <div className="flex justify-between items-center px-4 py-3 rounded-2xl bg-[#EFEAFF] dark:bg-purple-950/60 border border-[#D8C7FF] dark:border-purple-800 text-primary dark:text-purple-300">
+                  <span className="font-bold text-sm">Total Payable</span>
+                  <span className="font-extrabold text-lg font-mono">₹{calculateTotalBill().toLocaleString()}</span>
+                </div>
+
+                {/* Bottom Split Container: Amount Paid | Payment Status */}
+                <div className="grid grid-cols-2 gap-4 pt-2 items-center">
+                  <div className="flex items-center gap-3">
+                    <div className="w-8 h-8 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold block uppercase tracking-wider">Amount Paid</span>
+                      <span className="font-bold text-sm text-emerald-600 dark:text-emerald-400 font-mono">
                         ₹{(Number(formData.amountPaid) || 0).toLocaleString()}
                       </span>
                     </div>
+                  </div>
 
-                    {/* Remaining Balance / Status */}
-                    <div className="flex justify-between items-center py-3 px-3 bg-slate-950 border border-white/5 rounded-xl">
-                      <span className="text-xs font-bold text-slate-400">Remaining Balance:</span>
-                      {calculateDues() === 0 ? (
-                        <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded-full uppercase">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Fully Paid
-                        </span>
-                      ) : (
-                        <div className="text-right">
-                          <span className="font-mono text-sm font-extrabold text-rose-400 block">
-                            ₹{calculateDues().toLocaleString()}
+                  <div className="text-right border-l border-slate-200/80 dark:border-white/5 pl-4">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold block uppercase tracking-wider mb-1">Payment Status</span>
+                    {(() => {
+                      const total = calculateTotalBill();
+                      const paid = Number(formData.amountPaid) || 0;
+                      if (paid >= total && total > 0) {
+                        return (
+                          <span className="inline-block px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                            Fully Paid
                           </span>
-                          <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wide block">Balance Due</span>
-                        </div>
-                      )}
-                    </div>
+                        );
+                      } else if (paid > 0) {
+                        return (
+                          <span className="inline-block px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                            Partially Paid
+                          </span>
+                        );
+                      } else {
+                        return (
+                          <span className="inline-block px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                            Pending
+                          </span>
+                        );
+                      }
+                    })()}
                   </div>
                 </div>
-              ) : (
-                <div className="py-12 text-center space-y-2">
-                  <Info className="w-8 h-8 text-slate-500 mx-auto" />
-                  <p className="text-xs text-slate-400 max-w-[200px] mx-auto leading-relaxed">
-                    Select a student and plan to calculate dynamic invoice breakdown.
-                  </p>
-                </div>
-              )}
-            </div>
-
-            <div className="p-4 rounded-2xl bg-primary/5 border border-primary/10 text-[10px] text-slate-400 leading-relaxed space-y-1 mt-6">
-              <strong className="text-slate-300 block">Email Automation Notice:</strong> 
-              <span>Submitting collections automatically records payments, allocates seats, and dispatches a PDF invoice copy to the student's email.</span>
+              </div>
             </div>
           </div>
         </div>
@@ -1156,23 +1364,23 @@ export default function BillingPage() {
           </div>
 
           <div className="p-6 rounded-3xl bg-slate-900/40 border border-white/5 shadow-xl backdrop-blur-md overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="w-full text-left border-separate border-spacing-0 min-w-[1000px]">
               <thead>
-                <tr className="border-b border-white/5 text-[10px] uppercase font-bold tracking-widest text-slate-400">
-                  <th className="px-4 pb-4 first:pl-0">Transaction ID</th>
-                  <th className="px-4 pb-4">Student</th>
-                  <th className="px-4 pb-4">Plan Name</th>
-                  <th className="px-4 pb-4">Amount Paid</th>
-                  <th className="px-4 pb-4">Method</th>
-                  <th className="px-4 pb-4">Source</th>
-                  <th className="px-4 pb-4">Status</th>
-                  <th className="px-4 pb-4 text-right last:pr-0">Collected At</th>
+                <tr className="text-[11px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  <th className="py-4 px-4 pl-6 rounded-l-2xl whitespace-nowrap">Transaction ID</th>
+                  <th className="py-4 px-4 whitespace-nowrap">Student</th>
+                  <th className="py-4 px-4 whitespace-nowrap">Plan Name</th>
+                  <th className="py-4 px-4 whitespace-nowrap">Amount Paid</th>
+                  <th className="py-4 px-4 whitespace-nowrap">Method</th>
+                  <th className="py-4 px-4 whitespace-nowrap">Source</th>
+                  <th className="py-4 px-4 whitespace-nowrap">Status</th>
+                  <th className="py-4 px-4 pr-6 text-right rounded-r-2xl whitespace-nowrap">Collected At</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5 text-sm">
                 {filteredInvoices.map((inv) => (
-                  <tr key={inv.id} className="hover:bg-white/2 transition-colors group">
-                    <td className="px-4 py-4 first:pl-0 font-mono text-xs text-primary font-bold">
+                  <tr key={inv.id} className="hover:bg-white/2 transition-colors group whitespace-nowrap">
+                    <td className="py-4 px-4 pl-6 font-mono text-xs text-primary font-bold whitespace-nowrap">
                       <button
                         onClick={() => openInvoiceDetailsModal(inv)}
                         className="hover:underline text-left cursor-pointer focus:outline-none"
@@ -1180,7 +1388,7 @@ export default function BillingPage() {
                         {inv.transaction_id}
                       </button>
                     </td>
-                    <td className="px-4 py-4">
+                    <td className="py-4 px-4 whitespace-nowrap">
                       <button
                         onClick={() => openInvoiceDetailsModal(inv)}
                         className="font-bold text-white hover:text-primary transition-colors text-left cursor-pointer focus:outline-none"
@@ -1189,11 +1397,11 @@ export default function BillingPage() {
                       </button>
                       <p className="text-[10px] text-slate-500 font-mono">{inv.student_id_card}</p>
                     </td>
-                    <td className="px-4 py-4 text-slate-300">{inv.plan_name}</td>
-                    <td className="px-4 py-4 font-bold text-emerald-400">₹{Number(inv.amount).toLocaleString()}</td>
-                    <td className="px-4 py-4 text-slate-400 uppercase text-xs">{inv.payment_mode}</td>
-                    <td className="px-4 py-4">
-                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                    <td className="py-4 px-4 text-slate-300 whitespace-nowrap">{inv.plan_name}</td>
+                    <td className="py-4 px-4 font-bold text-emerald-400 whitespace-nowrap">₹{Number(inv.amount).toLocaleString()}</td>
+                    <td className="py-4 px-4 text-slate-400 uppercase text-xs whitespace-nowrap">{inv.payment_mode}</td>
+                    <td className="py-4 px-4 whitespace-nowrap">
+                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border whitespace-nowrap ${
                         inv.payment_source === 'self' ? 'bg-indigo-500/10 text-indigo-400 border-indigo-500/25' :
                         inv.payment_source === 'employee' ? 'bg-amber-500/10 text-amber-400 border-amber-500/25' :
                         'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
@@ -1201,12 +1409,12 @@ export default function BillingPage() {
                         {inv.payment_source || 'self'}
                       </span>
                     </td>
-                    <td className="px-4 py-4">
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 uppercase">
+                    <td className="py-4 px-4 whitespace-nowrap">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 uppercase whitespace-nowrap">
                         {inv.payment_status}
                       </span>
                     </td>
-                    <td className="px-4 py-4 text-xs text-slate-500 last:pr-0">
+                    <td className="py-4 px-4 pr-6 text-xs text-slate-500 whitespace-nowrap">
                       <div className="flex items-center justify-between gap-2">
                         <span>{new Date(inv.payment_date).toLocaleString()}</span>
                         <div className="flex gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -1704,6 +1912,142 @@ export default function BillingPage() {
                 type="button"
                 onClick={() => handlePrintReceipt(selectedInvoiceDetails)}
                 className="w-1/2 py-2.5 rounded-xl bg-gradient-to-r from-primary to-accent-pink hover:opacity-90 text-xs text-white font-bold flex items-center justify-center gap-2 cursor-pointer shadow-[0_4px_12px_rgba(168,85,247,0.2)]"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print Receipt</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Live Receipt Preview */}
+      {showReceiptPreviewModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div onClick={() => setShowReceiptPreviewModal(false)} className="absolute inset-0 bg-black/70 backdrop-blur-sm" />
+          <div className="relative w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-3xl p-6 shadow-2xl flex flex-col max-h-[90vh]">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-white/5 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-purple-100 dark:bg-purple-900/40 flex items-center justify-center text-primary dark:text-purple-300">
+                  <Receipt className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white leading-tight">Receipt Preview</h3>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Live Fee Receipt Slip</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReceiptPreviewModal(false)}
+                className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto my-4 pr-1 space-y-4 text-xs text-slate-700 dark:text-slate-300">
+              <div className="p-4 rounded-2xl bg-purple-50/50 dark:bg-slate-950 border border-purple-100 dark:border-white/5 space-y-2.5 text-center">
+                <div className="w-10 h-10 rounded-xl bg-primary text-white flex items-center justify-center mx-auto mb-1">
+                  <BookOpen className="w-5 h-5" />
+                </div>
+                <h4 className="font-bold text-base text-slate-900 dark:text-white">StudyNest</h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {(user as any)?.branchName || (branches.find(b => b.id === (isNewStudent ? newStudentData.branchId : selectedStudentDetails?.branch_id))?.name) || 'StudyNest Study Centre'}
+                </p>
+                <div className="inline-block px-3 py-1 rounded-full text-[10px] font-bold bg-primary/10 text-primary uppercase tracking-wider">
+                  Official Fee Receipt (Draft)
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-white/5 space-y-2">
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-500 dark:text-slate-400">Student Name:</span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {isNewStudent ? (newStudentData.name || 'New Student') : (selectedStudentDetails?.name || '—')}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-500 dark:text-slate-400">Student Card ID:</span>
+                  <span className="font-mono text-primary font-bold">
+                    {isNewStudent ? 'STU-AutoGenerated' : (selectedStudentDetails?.student_id_card || '—')}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-500 dark:text-slate-400">Date:</span>
+                  <span className="text-slate-900 dark:text-white font-medium">
+                    {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-500 dark:text-slate-400">Plan:</span>
+                  <span className="text-slate-900 dark:text-white font-semibold">{selectedPlanDetails?.name || '—'}</span>
+                </div>
+                {selectedSeatTypesList.length > 0 && (
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-500 dark:text-slate-400">Amenities:</span>
+                    <span className="text-slate-900 dark:text-white">{selectedSeatTypesList.map((s: any) => s.name).join(', ')}</span>
+                  </div>
+                )}
+                <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-white/5">
+                  <span className="text-slate-500 dark:text-slate-400">Subtotal:</span>
+                  <span className="font-mono text-slate-900 dark:text-white font-semibold">₹{calculateSubtotal().toLocaleString()}</span>
+                </div>
+                {Number(formData.discount) > 0 && (
+                  <div className="flex justify-between items-center text-rose-500">
+                    <span>Discount:</span>
+                    <span className="font-mono font-bold">- ₹{Number(formData.discount).toLocaleString()}</span>
+                  </div>
+                )}
+                <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-white/5 text-sm font-bold">
+                  <span className="text-slate-900 dark:text-white">Total Payable:</span>
+                  <span className="text-primary font-mono">₹{calculateTotalBill().toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between items-center text-emerald-600 dark:text-emerald-400 font-bold">
+                  <span>Amount Paid:</span>
+                  <span className="font-mono">₹{(Number(formData.amountPaid) || 0).toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
+                  <span>Remaining Balance:</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                    ₹{calculateDues().toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center text-slate-500 dark:text-slate-400">
+                  <span>Payment Mode:</span>
+                  <span className="uppercase font-bold text-slate-900 dark:text-white">{formData.paymentMode}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 pt-4 border-t border-slate-100 dark:border-white/5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowReceiptPreviewModal(false)}
+                className="w-1/2 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs text-slate-700 dark:text-white font-semibold cursor-pointer transition-colors"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowReceiptPreviewModal(false);
+                  handlePrintReceipt({
+                    transaction_id: 'PREVIEW-' + Date.now().toString().slice(-6),
+                    payment_date: new Date().toISOString(),
+                    student_name: isNewStudent ? (newStudentData.name || 'New Student') : (selectedStudentDetails?.name || 'Student'),
+                    student_id_card: isNewStudent ? 'STU-AutoGenerated' : (selectedStudentDetails?.student_id_card || 'STU-0000'),
+                    plan_name: selectedPlanDetails?.name || 'Subscription',
+                    plan_price: selectedPlanDetails?.price || 0,
+                    seat_type_name: selectedSeatTypesList.map((s: any) => s.name).join(', ') || null,
+                    seat_type_price: selectedSeatTypesList.reduce((sum: number, s: any) => sum + Number(s.base_price || 0), 0) || null,
+                    discount_amount: Number(formData.discount) || 0,
+                    amount: Number(formData.amountPaid) || 0,
+                    payment_mode: formData.paymentMode,
+                    payment_status: (Number(formData.amountPaid) || 0) >= calculateTotalBill() ? 'paid' : ((Number(formData.amountPaid) || 0) > 0 ? 'partially_paid' : 'pending'),
+                    remarks: formData.remarks || null,
+                  });
+                }}
+                className="w-1/2 py-2.5 rounded-xl bg-gradient-to-r from-primary to-accent-pink hover:opacity-90 text-xs text-white font-bold flex items-center justify-center gap-2 cursor-pointer shadow-[0_4px_12px_rgba(168,85,247,0.2)] transition-opacity"
               >
                 <Printer className="w-4 h-4" />
                 <span>Print Receipt</span>

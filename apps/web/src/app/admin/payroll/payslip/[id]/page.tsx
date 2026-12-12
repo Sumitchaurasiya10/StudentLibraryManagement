@@ -121,7 +121,7 @@ export default function PayslipDetailPage() {
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-primary print:bg-black" />
               <span className="text-base font-extrabold tracking-tight text-white uppercase print:text-black">
-                {payslip.branch_name || 'LibrarySaaS Platform'}
+                {payslip.branch_name || 'StudyNest Study Centre'}
               </span>
             </div>
             <div className="text-[11px] text-slate-400 space-y-0.5 font-medium print:text-slate-600">
@@ -289,7 +289,7 @@ export default function PayslipDetailPage() {
           <div className="space-y-1">
             <div className="border-t border-slate-300 pt-2" />
             <p className="font-bold">Authorized Signatory</p>
-            <p className="text-[10px] text-slate-500">{payslip.approved_by_name || 'Library Administration'}</p>
+            <p className="text-[10px] text-slate-500">{payslip.approved_by_name || 'StudyNest Administration'}</p>
           </div>
         </div>
 

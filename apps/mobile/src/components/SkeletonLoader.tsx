@@ -1,14 +1,19 @@
 import React from 'react';
 import { StyleSheet, View, Animated, Easing } from 'react-native';
-import { COLORS, SPACING, BORDER_RADIUS } from '../constants/theme';
+import { SPACING, BORDER_RADIUS } from '../constants/theme';
 import { moderateScale } from '../utils/layout';
+import { useTheme } from '../context/ThemeContext';
 
-export const SkeletonLoader: React.FC<{ isDark: boolean }> = ({ isDark }) => {
-  const themeColors = isDark ? COLORS.dark : COLORS.light;
+export const SkeletonLoader: React.FC<{ isDark?: boolean }> = () => {
+  const { themeColors, animatedColors, reduceMotion } = useTheme();
   const animatedValue = React.useRef(new Animated.Value(0)).current;
 
   React.useEffect(() => {
-    Animated.loop(
+    if (reduceMotion) {
+      animatedValue.setValue(0.5);
+      return;
+    }
+    const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(animatedValue, {
           toValue: 1,
@@ -23,28 +28,37 @@ export const SkeletonLoader: React.FC<{ isDark: boolean }> = ({ isDark }) => {
           useNativeDriver: true,
         }),
       ])
-    ).start();
-  }, [animatedValue]);
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [animatedValue, reduceMotion]);
 
   const opacity = animatedValue.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.3, 0.7],
+    outputRange: [0.35, 0.75],
   });
 
   return (
     <View style={styles.container}>
-      <Animated.View style={[
-        styles.skeletonCard,
-        { backgroundColor: themeColors.surface, borderColor: themeColors.border, opacity }
-      ]}>
-        <View style={styles.row}>
-          <View style={[styles.avatar, { backgroundColor: themeColors.surfaceLight }]} />
-          <View style={styles.textGroup}>
-            <View style={[styles.lineLong, { backgroundColor: themeColors.surfaceLight }]} />
-            <View style={[styles.lineShort, { backgroundColor: themeColors.surfaceLight }]} />
+      <Animated.View
+        style={[
+          styles.skeletonCard,
+          {
+            backgroundColor: animatedColors.surface,
+            borderColor: animatedColors.border,
+          },
+        ]}
+      >
+        <Animated.View style={{ opacity, gap: SPACING.md }}>
+          <View style={styles.row}>
+            <View style={[styles.avatar, { backgroundColor: themeColors.surfaceLight }]} />
+            <View style={styles.textGroup}>
+              <View style={[styles.lineLong, { backgroundColor: themeColors.surfaceLight }]} />
+              <View style={[styles.lineShort, { backgroundColor: themeColors.surfaceLight }]} />
+            </View>
           </View>
-        </View>
-        <View style={[styles.bodyBlock, { backgroundColor: themeColors.surfaceLight }]} />
+          <View style={[styles.bodyBlock, { backgroundColor: themeColors.surfaceLight }]} />
+        </Animated.View>
       </Animated.View>
     </View>
   );

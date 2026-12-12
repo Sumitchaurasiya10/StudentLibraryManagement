@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { tenantResolver, authenticateJWT } from '../middlewares/auth.middleware';
 import { getStudentQRCard } from '../controllers/attendance.controller';
+import { studentLogin } from '../controllers/auth.controller';
 import authRouter from './auth.routes';
 import adminRouter from './admin.routes';
 import seatRouter from './seat.routes';
@@ -11,22 +12,36 @@ import aiRouter from './ai.routes';
 import studentPortalRouter from './student-portal.routes';
 import complaintsRouter from './complaints.routes';
 import payrollRouter from './payroll.routes';
+import platformRouter from './platform.routes';
+
+import { getDatabaseInfo } from '../config/database';
 
 const router = Router();
 
-// Public health check endpoint
+// Public health check & safe database diagnostic endpoint
 router.get('/health', (req, res) => {
+  const dbInfo = getDatabaseInfo();
   res.status(200).json({
     status: 'healthy',
     timestamp: new Date().toISOString(),
-    version: '1.0.0'
+    version: '1.0.0',
+    database: {
+      host: dbInfo.host,
+      database: dbInfo.database,
+      user: dbInfo.user,
+      environment: dbInfo.environment,
+    }
   });
 });
+
+// Platform management routes for software administrator
+router.use('/platform', platformRouter);
 
 // Tenant resolving middleware for all client interactions
 router.use(tenantResolver);
 
 // Register Modular Sub-routers
+router.post('/student/auth/login', studentLogin);
 router.use('/auth', authRouter);
 router.use('/admin', adminRouter);
 router.use('/seats', seatRouter);

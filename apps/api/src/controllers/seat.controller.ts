@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { query, pool } from '../config/database';
+import { query, acquireManagedClient } from '../config/database';
 import { z } from 'zod';
 
 const singleSeatSchema = z.object({
@@ -69,7 +69,8 @@ export const createSeat = async (req: Request, res: Response) => {
  * Automatically handles sequential numbers (e.g. GF001 to GF100)
  */
 export const bulkCreateSeats = async (req: Request, res: Response) => {
-  const client = await pool.connect();
+  const { client, releaseSafely } = await acquireManagedClient('bulkCreateSeats');
+  let txFailed = false;
   try {
     const data = bulkSeatSchema.parse(req.body);
 
@@ -122,14 +123,15 @@ export const bulkCreateSeats = async (req: Request, res: Response) => {
       seats: createdSeats,
     });
   } catch (err: any) {
-    await client.query('ROLLBACK');
+    txFailed = true;
+    await client.query('ROLLBACK').catch(() => {});
     if (err instanceof z.ZodError) {
       return res.status(400).json({ success: false, errors: err.errors });
     }
     console.error('Error generating bulk seats:', err);
     res.status(500).json({ success: false, message: 'Failed to generate bulk seats.' });
   } finally {
-    client.release();
+    releaseSafely(txFailed);
   }
 };
 
@@ -194,7 +196,7 @@ export const getSeatsByRoom = async (req: Request, res: Response) => {
       if (activeShift) {
         activeShiftId = activeShift.id;
       } else {
-        activeShiftId = shifts[0].id;
+        activeShiftId = '';
       }
     }
 
@@ -221,7 +223,21 @@ export const getSeatsByRoom = async (req: Request, res: Response) => {
          FROM seat_allocations sa
          JOIN students stud ON sa.student_id = stud.id
          JOIN shifts sh ON sa.shift_id = sh.id
-         WHERE sa.seat_id = ANY($1::uuid[]) AND sa.status = 'active'`,
+         WHERE sa.seat_id = ANY($1::uuid[]) AND sa.status = 'active'
+
+         UNION ALL
+
+         SELECT stud.id as allocation_id, stud.assigned_seat_id as seat_id, stud.assigned_shift_id as shift_id, stud.admission_date as start_date, CURRENT_DATE as end_date, 'active' as allocation_status,
+                stud.id as student_id, stud.name as student_name, stud.email as student_email,
+                stud.mobile as student_mobile, stud.student_id_card as student_id_card, stud.status as student_status,
+                sh.name as shift_name, sh.start_time, sh.end_time
+         FROM students stud
+         JOIN shifts sh ON stud.assigned_shift_id = sh.id
+         WHERE stud.assigned_seat_id = ANY($1::uuid[]) AND stud.status = 'active'
+           AND NOT EXISTS (
+             SELECT 1 FROM seat_allocations sa2 
+             WHERE sa2.student_id = stud.id AND sa2.seat_id = stud.assigned_seat_id AND sa2.status = 'active'
+           )`,
         [seatIds]
       );
       allocationsResult.rows.forEach(row => {

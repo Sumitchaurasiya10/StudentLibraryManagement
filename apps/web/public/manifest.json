@@ -1,13 +1,18 @@
 {
-  "name": "Student Library SaaS Portal",
-  "short_name": "LibrarySaaS",
-  "description": "Premium multi-tenant Student Library Management System Portal",
+  "name": "StudyNest | Smart Study Centre & Reading Room Platform",
+  "short_name": "StudyNest",
+  "description": "Smart Study Centre & Reading Room Management Platform.",
   "start_url": "/student/dashboard",
   "display": "standalone",
-  "background_color": "#020617",
-  "theme_color": "#6366f1",
+  "background_color": "#F2F9F6",
+  "theme_color": "#168B89",
   "orientation": "portrait-primary",
   "icons": [
+    {
+      "src": "/images/brand/studynest-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
     {
       "src": "/favicon.ico",
       "sizes": "64x64 32x32 24x24 16x16",

@@ -1,15 +1,23 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import * as SecureStore from 'expo-secure-store';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiClient, TOKEN_KEYS, setUnauthorizedCallback } from '../api/client';
-import { StudentLoginRequest } from 'shared-contract';
 import { initSocket, disconnectSocket } from '../utils/socket';
+
+export interface MobileLoginCredentials {
+  email: string;
+  password: string;
+  rememberMe?: boolean;
+}
+
+const EPHEMERAL_SESSION_KEY = 'studynest_ephemeral_session';
 
 interface AuthContextType {
   sidebarOpen?: boolean; // backwards compatibility
   isAuthenticated: boolean;
   isLoading: boolean;
   user: any | null;
-  login: (credentials: StudentLoginRequest) => Promise<void>;
+  login: (credentials: MobileLoginCredentials) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -34,9 +42,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const checkSession = async () => {
     try {
+      const isEphemeral = await AsyncStorage.getItem(EPHEMERAL_SESSION_KEY);
+      if (isEphemeral === 'true') {
+        await SecureStore.deleteItemAsync(TOKEN_KEYS.ACCESS_TOKEN);
+        await SecureStore.deleteItemAsync(TOKEN_KEYS.REFRESH_TOKEN);
+        await SecureStore.deleteItemAsync(TOKEN_KEYS.USER_PROFILE);
+        await AsyncStorage.removeItem(EPHEMERAL_SESSION_KEY);
+        return;
+      }
+
       const accessToken = await SecureStore.getItemAsync(TOKEN_KEYS.ACCESS_TOKEN);
       const userProfile = await SecureStore.getItemAsync(TOKEN_KEYS.USER_PROFILE);
-      
+
       if (accessToken && userProfile) {
         setUser(JSON.parse(userProfile));
         setIsAuthenticated(true);
@@ -49,36 +66,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const login = async (credentials: StudentLoginRequest) => {
-    console.log('AuthContext login started. Credentials:', credentials);
+  const login = async (credentials: MobileLoginCredentials) => {
     try {
       setIsLoading(true);
-      console.log('Sending API post request to /auth/student/login...');
-      const response = await apiClient.post('/auth/student/login', credentials);
-      console.log('API post response received:', response.status, response.data);
-      
+      const rememberMe = credentials.rememberMe ?? true;
+      const response = await apiClient.post('/auth/student/login', {
+        email: credentials.email.trim(),
+        password: credentials.password,
+        rememberMe,
+      });
+
       if (response.data && response.data.success) {
         const { accessToken, refreshToken, student } = response.data;
-        console.log('Login success! Saving tokens to SecureStore...');
-        
+
         await SecureStore.setItemAsync(TOKEN_KEYS.ACCESS_TOKEN, accessToken);
-        await SecureStore.setItemAsync(TOKEN_KEYS.REFRESH_TOKEN, refreshToken);
+        if (rememberMe && refreshToken) {
+          await SecureStore.setItemAsync(TOKEN_KEYS.REFRESH_TOKEN, refreshToken);
+        } else {
+          await SecureStore.deleteItemAsync(TOKEN_KEYS.REFRESH_TOKEN);
+        }
         await SecureStore.setItemAsync(TOKEN_KEYS.USER_PROFILE, JSON.stringify(student));
-        
-        console.log('Tokens saved. Setting state...');
+
+        if (rememberMe) {
+          await AsyncStorage.removeItem(EPHEMERAL_SESSION_KEY);
+        } else {
+          await AsyncStorage.setItem(EPHEMERAL_SESSION_KEY, 'true');
+        }
+
         setUser(student);
         setIsAuthenticated(true);
         initSocket(accessToken);
       } else {
-        console.log('Response succeeded but success was false:', response.data);
         throw new Error(response.data.message || 'Login failed');
       }
     } catch (e: any) {
-      console.error('API login failed. Error details:', e);
-      const errMsg = e.response?.data?.message || e.message || 'Authentication failed';
+      const errMsg =
+        e.response?.data?.message ||
+        e.response?.data?.errors?.[0]?.message ||
+        e.message ||
+        'Authentication failed';
       throw new Error(errMsg);
     } finally {
-      console.log('AuthContext login finished. Setting isLoading to false...');
       setIsLoading(false);
     }
   };
@@ -86,11 +114,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     try {
       setIsLoading(true);
-      
+
       await SecureStore.deleteItemAsync(TOKEN_KEYS.ACCESS_TOKEN);
       await SecureStore.deleteItemAsync(TOKEN_KEYS.REFRESH_TOKEN);
       await SecureStore.deleteItemAsync(TOKEN_KEYS.USER_PROFILE);
-      
+      await AsyncStorage.removeItem(EPHEMERAL_SESSION_KEY);
+      await AsyncStorage.removeItem('studynest_active_session_timer_v1');
+
       setUser(null);
       setIsAuthenticated(false);
       disconnectSocket();

@@ -10,24 +10,35 @@ const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'super_secret_refre
 const loginSchema = z.object({
   email: z.string().email('Invalid email address'),
   password: z.string().min(6, 'Password must be at least 6 characters'),
+  rememberMe: z.boolean().optional(),
+  portal: z.enum(['management', 'platform']).optional(),
 });
 
 const refreshSchema = z.object({
-  refreshToken: z.string().min(1, 'Refresh token required'),
+  refreshToken: z.string().min(1, 'Refresh token required').optional(),
 });
 
 export const login = async (req: Request, res: Response) => {
   try {
-    const { email, password } = loginSchema.parse(req.body);
+    const { email, password, rememberMe = true, portal } = loginSchema.parse(req.body);
 
-    // Fetch user and join roles
-    const userResult = await query(
-      `SELECT u.*, r.name as role_name 
+    // Fetch user by email across tenants (support platform admin & multi-tenant organization users)
+    let userResult = await query(
+      `SELECT u.*, r.name as role_name, t.status as tenant_status, t.subdomain as tenant_subdomain 
        FROM users u
        JOIN roles r ON u.role_id = r.id
-       WHERE u.tenant_id = $1 AND u.email = $2 AND u.is_active = true`,
-      [req.tenantId, email]
+       LEFT JOIN tenants t ON u.tenant_id = t.id
+       WHERE u.email = $1 AND u.is_active = true`,
+      [email]
     );
+
+    // If multiple organizations have the same user email, match specific req.tenantId if provided
+    if (userResult.rows.length > 1 && req.tenantId) {
+      const tenantMatch = userResult.rows.filter(u => u.tenant_id === req.tenantId);
+      if (tenantMatch.length > 0) {
+        userResult.rows = tenantMatch;
+      }
+    }
 
     if (userResult.rows.length === 0) {
       return res.status(401).json({
@@ -37,6 +48,29 @@ export const login = async (req: Request, res: Response) => {
     }
 
     const user = userResult.rows[0];
+
+    // Enforce backend portal-specific role authorization
+    if (portal === 'platform' && user.role_name !== 'Platform Admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access Denied: Only authorized Platform Super Admin accounts can sign in here.'
+      });
+    }
+
+    if (portal === 'management' && user.role_name === 'Platform Admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Platform Admin accounts must sign in through the Platform Administration portal.'
+      });
+    }
+
+    // Enforce active tenant status for organization users
+    if (user.tenant_id && user.tenant_status && user.tenant_status !== 'active') {
+      return res.status(403).json({
+        success: false,
+        message: `Organization account is currently ${user.tenant_status}. Please contact platform support.`
+      });
+    }
     const isPasswordValid = await bcrypt.compare(password, user.password_hash);
     if (!isPasswordValid) {
       return res.status(401).json({
@@ -47,7 +81,9 @@ export const login = async (req: Request, res: Response) => {
 
     // Fetch RBAC Permissions
     let permissions: string[] = [];
-    if (user.role_name === 'Super Admin') {
+    if (user.role_name === 'Platform Admin') {
+      permissions = ['platform:manage', 'admin:all'];
+    } else if (user.role_name === 'Super Admin' || user.role_name === 'Client Admin') {
       permissions = ['admin:all'];
     } else {
       const permsResult = await query(
@@ -73,17 +109,21 @@ export const login = async (req: Request, res: Response) => {
     };
 
     const accessToken = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: '15m' });
-    const refreshToken = jwt.sign({ id: user.id, tenantId: user.tenant_id }, JWT_REFRESH_SECRET, { expiresIn: '7d' });
+    const refreshToken = jwt.sign(
+      { id: user.id, tenantId: user.tenant_id },
+      JWT_REFRESH_SECRET,
+      { expiresIn: rememberMe ? '7d' : '12h' }
+    );
 
     // Store refresh token in user profile
     await query('UPDATE users SET refresh_token = $1 WHERE id = $2', [refreshToken, user.id]);
 
-    // Set secure cookie for refresh token
+    // Set secure cookie for refresh token (persistent 7d if rememberMe, session cookie otherwise)
     res.cookie('refreshToken', refreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
+      ...(rememberMe ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}),
     });
 
     res.status(200).json({
@@ -97,6 +137,8 @@ export const login = async (req: Request, res: Response) => {
         email: user.email,
         role: user.role_name,
         branchId: user.branch_id,
+        tenantId: user.tenant_id,
+        tenantSubdomain: user.tenant_subdomain,
         permissions
       }
     });
@@ -111,7 +153,14 @@ export const login = async (req: Request, res: Response) => {
 
 export const refresh = async (req: Request, res: Response) => {
   try {
-    const { refreshToken } = refreshSchema.parse(req.body);
+    const parsed = refreshSchema.parse(req.body || {});
+    const refreshToken = parsed.refreshToken || req.cookies?.refreshToken;
+    if (!refreshToken) {
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh token required.'
+      });
+    }
 
     const decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET) as { id: string; tenantId: string; role?: string };
 
@@ -381,8 +430,9 @@ const studentRegisterSchema = z.object({
 });
 
 const studentLoginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(6),
+  email: z.string().min(1, 'Email or identifier required'),
+  password: z.string().min(6, 'Password must be at least 6 characters'),
+  rememberMe: z.boolean().optional(),
 });
 
 export const studentRegister = async (req: Request, res: Response) => {
@@ -459,14 +509,15 @@ export const studentRegister = async (req: Request, res: Response) => {
 
 export const studentLogin = async (req: Request, res: Response) => {
   try {
-    const { email, password } = studentLoginSchema.parse(req.body);
+    const { email, password, rememberMe = true } = studentLoginSchema.parse(req.body);
 
     const result = await query(
-      `SELECT s.*, b.tenant_id 
+      `SELECT s.*, b.tenant_id, t.subdomain as tenant_subdomain 
        FROM students s
        JOIN branches b ON s.branch_id = b.id
-       WHERE b.tenant_id = $1 AND s.email = $2`,
-      [req.tenantId, email]
+       LEFT JOIN tenants t ON b.tenant_id = t.id
+       WHERE b.tenant_id = $1 AND (LOWER(s.email) = LOWER($2) OR s.mobile = $2 OR LOWER(s.student_id_card) = LOWER($2))`,
+      [req.tenantId, email.trim()]
     );
 
     if (result.rows.length === 0) {
@@ -514,13 +565,17 @@ export const studentLogin = async (req: Request, res: Response) => {
     };
 
     const accessToken = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: '15m' });
-    const refreshToken = jwt.sign({ id: student.id, tenantId: student.tenant_id, role: 'student' }, JWT_REFRESH_SECRET, { expiresIn: '7d' });
+    const refreshToken = jwt.sign(
+      { id: student.id, tenantId: student.tenant_id, role: 'student' },
+      JWT_REFRESH_SECRET,
+      { expiresIn: rememberMe ? '7d' : '12h' }
+    );
 
     res.cookie('refreshToken', refreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000
+      ...(rememberMe ? { maxAge: 7 * 24 * 60 * 60 * 1000 } : {}),
     });
 
     // Store refresh token in student profile
@@ -528,13 +583,19 @@ export const studentLogin = async (req: Request, res: Response) => {
 
     res.status(200).json({
       success: true,
+      token: accessToken,
       accessToken,
       refreshToken,
       student: {
         id: student.id,
         name: student.name,
         email: student.email,
+        mobile: student.mobile,
         studentIdCard: student.student_id_card,
+        role: 'student',
+        branchId: student.branch_id,
+        tenantId: student.tenant_id,
+        tenantSubdomain: student.tenant_subdomain,
       }
     });
   } catch (err: any) {

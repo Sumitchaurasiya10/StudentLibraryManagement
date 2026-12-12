@@ -70,36 +70,70 @@ export const runAutoCheckOut = async () => {
     const timeStr = now.toTimeString().split(' ')[0]; // "HH:MM:SS"
     const currentMinutes = timeToMinutes(timeStr);
 
-    // 1. Fetch all active sessions
+    // 1. Fetch all active sessions with branch closing configuration and shift timings
     const activeSessions = await query(
-      `SELECT a.*, s.name as student_name, s.assigned_shift_id, b.tenant_id, sh.end_time as shift_end_time
+      `SELECT a.*, s.name as student_name, s.assigned_shift_id, b.tenant_id, 
+              sh.start_time as shift_start_time, sh.end_time as shift_end_time,
+              bac.auto_checkout_time
        FROM attendance_sessions a
        JOIN students s ON a.student_id = s.id
        JOIN branches b ON a.branch_id = b.id
        LEFT JOIN shifts sh ON s.assigned_shift_id = sh.id
+       LEFT JOIN branch_attendance_configs bac ON a.branch_id = bac.branch_id
        WHERE a.check_out_time IS NULL`
     );
 
     for (const session of activeSessions.rows) {
       let shouldCheckOut = false;
+      let isClosingTime = false;
 
       const checkInTime = new Date(session.check_in_time);
       
-      // Calculate threshold based on check-in local date (12:00 AM of the next calendar day)
-      const checkoutThreshold = new Date(checkInTime);
-      checkoutThreshold.setHours(24, 0, 0, 0);
+      // Determine if student is on an overnight shift (e.g. 21:00 to 06:00)
+      let isOvernightShift = false;
+      if (session.shift_start_time && session.shift_end_time) {
+        const startMin = timeToMinutes(session.shift_start_time);
+        const endMin = timeToMinutes(session.shift_end_time);
+        if (startMin > endMin) {
+          isOvernightShift = true;
+        }
+      }
 
-      // Check if current time is past the threshold
-      if (now >= checkoutThreshold) {
+      // Calculate standard midnight rollover threshold
+      const midnightThreshold = new Date(checkInTime);
+      midnightThreshold.setHours(24, 0, 0, 0);
+
+      // Check if branch has an explicit library closing time
+      if (session.auto_checkout_time) {
+        const closingMinutes = timeToMinutes(session.auto_checkout_time);
+        if (currentMinutes >= closingMinutes) {
+          shouldCheckOut = true;
+          isClosingTime = true;
+        }
+      }
+
+      // Check midnight threshold: Do NOT cut off overnight shifts prematurely at midnight
+      if (!isOvernightShift && now >= midnightThreshold) {
         shouldCheckOut = true;
+      } else if (isOvernightShift) {
+        // For overnight shifts, threshold is shift end time + 30 min buffer next morning
+        const shiftEndMin = timeToMinutes(session.shift_end_time);
+        const overnightThreshold = new Date(checkInTime);
+        overnightThreshold.setDate(overnightThreshold.getDate() + 1);
+        overnightThreshold.setHours(Math.floor(shiftEndMin / 60), (shiftEndMin % 60) + 30, 0, 0);
+
+        if (now >= overnightThreshold) {
+          shouldCheckOut = true;
+        }
       }
 
       if (shouldCheckOut) {
-        const durationSeconds = Math.max(0, Math.floor((checkoutThreshold.getTime() - checkInTime.getTime()) / 1000));
+        const outTime = isClosingTime ? now : (isOvernightShift ? now : midnightThreshold);
+        const durationSeconds = Math.max(0, Math.floor((outTime.getTime() - checkInTime.getTime()) / 1000));
         
         let isValidSession = true;
-        let validationReason = null;
-        let status = 'AUTO_CHECKOUT';
+        let validationReason = isClosingTime ? 'Library closing time reached' : 'System auto-checkout threshold exceeded';
+        let status = isClosingTime ? 'SYSTEM_CLOSED' : 'AUTO_CHECKOUT';
 
         if (durationSeconds < 15 * 60) {
           isValidSession = false;
@@ -111,8 +145,15 @@ export const runAutoCheckOut = async () => {
         await query(
           `UPDATE attendance_sessions
            SET check_out_time = $1, duration_seconds = $2, status = $3, checkout_type = 'AUTO_CHECKOUT', is_valid_session = $4, validation_reason = $5, updated_at = NOW()
-           WHERE id = $6`,
-          [checkoutThreshold, durationSeconds, status, isValidSession, validationReason, session.id]
+           WHERE id = $6 AND check_out_time IS NULL`,
+          [outTime, durationSeconds, status, isValidSession, validationReason, session.id]
+        );
+
+        // Audit log for system checkout
+        await query(
+          `INSERT INTO attendance_audit_logs (tenant_id, branch_id, action, target_type, target_id, details)
+           VALUES ($1, $2, 'AUTO_CHECKOUT', 'SESSION', $3, $4)`,
+          [session.tenant_id, session.branch_id, session.id, JSON.stringify({ studentId: session.student_id, durationSeconds, reason: validationReason })]
         );
 
         // Update analytics if valid
@@ -148,8 +189,29 @@ export const runAutoCheckOut = async () => {
 
     // Emit live occupancy update
     broadcastEvent('occupancy_update', {});
+
+    // Purge expired dynamic tokens older than 24 hours
+    await purgeExpiredDynamicTokens();
   } catch (err) {
     console.error('[Cron] Auto check-out job failed:', err);
+  }
+};
+
+/**
+ * Purge expired dynamic tokens older than 24 hours to prevent DB bloat
+ */
+export const purgeExpiredDynamicTokens = async () => {
+  try {
+    const res = await query(`
+      DELETE FROM branch_qr_codes
+      WHERE qr_type = 'DYNAMIC'
+        AND (status = 'EXPIRED' OR valid_until < NOW() - INTERVAL '24 hours')
+    `);
+    if ((res.rowCount ?? 0) > 0) {
+      console.log(`[Cron] Purged ${res.rowCount} expired dynamic tokens older than 24h.`);
+    }
+  } catch (err) {
+    console.error('[Cron] Failed to purge expired dynamic tokens:', err);
   }
 };
 

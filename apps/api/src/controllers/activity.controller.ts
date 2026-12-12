@@ -28,16 +28,30 @@ export const getActivityFeed = async (req: Request, res: Response) => {
       const isSuperAdmin = userRole === 'Super Admin';
       
       if (isSuperAdmin) {
-        sql = `
-          SELECT af.*, s.name as student_name, u.name as employee_name 
-          FROM activity_feed af
-          LEFT JOIN students s ON af.student_id = s.id
-          LEFT JOIN users u ON af.user_id = u.id
-          WHERE af.tenant_id = $1
-          ORDER BY af.created_at DESC 
-          LIMIT 100
-        `;
-        params.push(tenantId);
+        const queryBranchId = req.query.branchId as string;
+        if (queryBranchId) {
+          sql = `
+            SELECT af.*, s.name as student_name, u.name as employee_name 
+            FROM activity_feed af
+            LEFT JOIN students s ON af.student_id = s.id
+            LEFT JOIN users u ON af.user_id = u.id
+            WHERE af.tenant_id = $1 AND af.branch_id = $2
+            ORDER BY af.created_at DESC 
+            LIMIT 100
+          `;
+          params.push(tenantId, queryBranchId);
+        } else {
+          sql = `
+            SELECT af.*, s.name as student_name, u.name as employee_name 
+            FROM activity_feed af
+            LEFT JOIN students s ON af.student_id = s.id
+            LEFT JOIN users u ON af.user_id = u.id
+            WHERE af.tenant_id = $1
+            ORDER BY af.created_at DESC 
+            LIMIT 100
+          `;
+          params.push(tenantId);
+        }
       } else {
         if (!branchId) {
           return res.status(400).json({ success: false, message: 'Branch assignment is missing.' });

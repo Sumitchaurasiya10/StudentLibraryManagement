@@ -1,32 +1,29 @@
 const { Pool } = require('pg');
-const fs = require('fs');
 const path = require('path');
+const dotenv = require('dotenv');
 
-// Read env file manually
-const envPath = path.join(__dirname, '../../.env');
-console.log('Loading env from:', envPath);
-if (fs.existsSync(envPath)) {
-  const envContent = fs.readFileSync(envPath, 'utf8');
-  envContent.split('\n').forEach(line => {
-    const match = line.match(/^\s*([\w.\-]+)\s*=\s*(.*)?\s*$/);
-    if (match) {
-      const key = match[1];
-      let value = match[2] || '';
-      if (value.startsWith('"') && value.endsWith('"')) {
-        value = value.substring(1, value.length - 1);
-      } else if (value.startsWith("'") && value.endsWith("'")) {
-        value = value.substring(1, value.length - 1);
-      }
-      process.env[key] = value.trim();
-    }
-  });
+dotenv.config();
+dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
+
+const dbUrl = process.env.DATABASE_URL;
+
+if (!dbUrl || dbUrl.trim() === '') {
+  console.error('FATAL ERROR: DATABASE_URL environment variable is missing.');
+  process.exit(1);
 }
 
-console.log('DATABASE_URL:', process.env.DATABASE_URL);
+try {
+  const parsed = new URL(dbUrl);
+  console.log(`[DB Check] Host: ${parsed.hostname} | Database: ${parsed.pathname.replace(/^\//, '')} | User: ${parsed.username}`);
+} catch (e) {
+  console.log('[DB Check] Using configured DATABASE_URL');
+}
 
+const isNeon = dbUrl.includes('.neon.tech');
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false } // Required for serverless Neon PostgreSQL
+  connectionString: dbUrl,
+  ssl: isNeon ? { rejectUnauthorized: false } : false
 });
 
 async function run() {
@@ -58,7 +55,7 @@ async function run() {
 
     client.release();
   } catch (err) {
-    console.error('Connection/Execution Error:', err);
+    console.error('Connection/Execution Error:', err.message);
   } finally {
     await pool.end();
   }

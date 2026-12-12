@@ -1,8 +1,9 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import axios from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { apiClient, getTenantSubdomain } from '../lib/api-client';
+import { apiClient, getTenantSubdomain, getAuthStorageItem, clearAuthStorage, API_BASE_URL } from '../lib/api-client';
 
 // 1. Setup React Query Client
 const queryClient = new QueryClient({
@@ -28,7 +29,7 @@ interface AuthContextType {
   user: User | null;
   loading: boolean;
   tenantSubdomain: string;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, rememberMe?: boolean, portal?: 'management' | 'platform') => Promise<User>;
   logout: () => void;
   hasPermission: (permission: string) => boolean;
   refreshUserSession?: () => Promise<void>;
@@ -36,27 +37,50 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const AUTH_PUBLIC_ROUTES = new Set([
+  '/login',
+  '/student/login',
+  '/platform/login',
+  '/reset-password',
+]);
+
+const parseJwtExp = (jwtToken: string): number | null => {
+  try {
+    const base64Url = jwtToken.split('.')[1];
+    if (!base64Url) return null;
+    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+    const jsonPayload = decodeURIComponent(
+      atob(base64)
+        .split('')
+        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+        .join('')
+    );
+    const decoded = JSON.parse(jsonPayload);
+    return decoded.exp ? decoded.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [tenantSubdomain, setTenantSubdomain] = useState<string>('demo');
 
   useEffect(() => {
-    // Read subdomain and local user state on mount
+    // Read subdomain and active session state on mount
     const subdomain = getTenantSubdomain();
     setTenantSubdomain(subdomain);
     localStorage.setItem('tenant_subdomain', subdomain);
 
-    const savedUser = localStorage.getItem('user_payload');
-    const token = localStorage.getItem('access_token');
+    const savedUser = getAuthStorageItem('user_payload');
+    const token = getAuthStorageItem('access_token');
 
     if (savedUser && token) {
       try {
         setUser(JSON.parse(savedUser));
       } catch (err) {
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        localStorage.removeItem('user_payload');
+        clearAuthStorage();
         setUser(null);
       }
     }
@@ -85,19 +109,109 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const login = async (email: string, password: string) => {
+  // Proactive Silent Token Renewal (eliminates 401 error bursts)
+  useEffect(() => {
+    if (!user) return;
+
+    let isMounted = true;
+
+    const clearStaleSession = () => {
+      clearAuthStorage();
+      delete apiClient.defaults.headers.common.Authorization;
+      if (isMounted) {
+        setUser(null);
+      }
+    };
+
+    const checkAndRefreshToken = async () => {
+      const token = getAuthStorageItem('access_token');
+      const refreshToken = getAuthStorageItem('refresh_token');
+      if (!token) {
+        clearStaleSession();
+        return;
+      }
+
+      const expMs = parseJwtExp(token);
+      if (!expMs) return;
+
+      const timeRemaining = expMs - Date.now();
+      const isPublicAuthPage =
+        typeof window !== 'undefined' && AUTH_PUBLIC_ROUTES.has(window.location.pathname);
+
+      // Avoid firing a doomed refresh request on public login/reset pages when the access token is already expired
+      if (isPublicAuthPage && timeRemaining <= 0) {
+        clearStaleSession();
+        return;
+      }
+
+      // If token expires in less than 3 minutes, silently renew before expiry
+      if (timeRemaining < 3 * 60 * 1000) {
+        try {
+          const res = await axios.post(
+            `${API_BASE_URL}/auth/refresh`,
+            refreshToken ? { refreshToken } : {},
+            {
+              withCredentials: true,
+              headers: {
+                'X-Tenant-ID': getTenantSubdomain(),
+              }
+            }
+          );
+          if (res.data?.accessToken) {
+            const targetStorage = localStorage.getItem('access_token') !== null ? localStorage : sessionStorage;
+            targetStorage.setItem('access_token', res.data.accessToken);
+            apiClient.defaults.headers.common.Authorization = `Bearer ${res.data.accessToken}`;
+          }
+        } catch (err) {
+          const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+          if (status === 401 || status === 403) {
+            clearStaleSession();
+          }
+        }
+      }
+    };
+
+    checkAndRefreshToken();
+    const interval = setInterval(checkAndRefreshToken, 60 * 1000);
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, [user]);
+
+  const login = async (
+    email: string,
+    password: string,
+    rememberMe: boolean = true,
+    portal: 'management' | 'platform' = 'management'
+  ): Promise<User> => {
     setLoading(true);
     try {
-      const response = await apiClient.post('/auth/login', { email, password });
+      const response = await apiClient.post('/auth/login', { email, password, rememberMe, portal });
       const { accessToken, refreshToken, user: userPayload } = response.data;
 
-      localStorage.setItem('access_token', accessToken);
-      localStorage.setItem('refresh_token', refreshToken);
-      localStorage.setItem('user_payload', JSON.stringify(userPayload));
+      clearAuthStorage();
+      const targetStorage = rememberMe ? localStorage : sessionStorage;
+
+      targetStorage.setItem('access_token', accessToken);
+      if (rememberMe && refreshToken) {
+        targetStorage.setItem('refresh_token', refreshToken);
+      }
+      targetStorage.setItem('user_payload', JSON.stringify(userPayload));
+
+      if (userPayload.tenantId) {
+        targetStorage.setItem('tenant_id', userPayload.tenantId);
+      }
+      if (userPayload.tenantSubdomain) {
+        targetStorage.setItem('tenant_subdomain', userPayload.tenantSubdomain);
+        setTenantSubdomain(userPayload.tenantSubdomain);
+      }
 
       setUser(userPayload);
+      return userPayload;
     } catch (error) {
-      logout();
+      clearAuthStorage();
+      setUser(null);
       throw error;
     } finally {
       setLoading(false);
@@ -105,9 +219,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('user_payload');
+    const refreshToken = getAuthStorageItem('refresh_token');
+    apiClient.post('/auth/logout', refreshToken ? { refreshToken } : {}).catch(() => {});
+    clearAuthStorage();
     setUser(null);
     if (typeof window !== 'undefined') {
       window.location.href = '/login';
@@ -115,7 +229,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const hasPermission = (permission: string): boolean => {
-    if (!user) return false;
+    if (!user || !Array.isArray(user.permissions)) return false;
     return user.permissions.includes('admin:all') || user.permissions.includes(permission);
   };
 
@@ -124,7 +238,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = await apiClient.get('/auth/profile');
       if (res.data.success) {
         const profile = res.data.profile;
-        const savedUserStr = localStorage.getItem('user_payload');
+        const savedUserStr = getAuthStorageItem('user_payload');
         if (savedUserStr) {
           const savedUser = JSON.parse(savedUserStr);
           const updatedUser = {
@@ -132,7 +246,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             name: profile.name,
             email: profile.email
           };
-          localStorage.setItem('user_payload', JSON.stringify(updatedUser));
+          const targetStorage = localStorage.getItem('user_payload') !== null ? localStorage : sessionStorage;
+          targetStorage.setItem('user_payload', JSON.stringify(updatedUser));
           setUser(updatedUser);
         }
       }
@@ -165,27 +280,50 @@ interface ThemeContextType {
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [theme, setTheme] = useState<'light' | 'dark'>('dark'); // Default to dark since system is dark by default
+  const [theme, setTheme] = useState<'light' | 'dark'>('dark');
 
-  useEffect(() => {
-    const savedTheme = localStorage.getItem('theme') as 'light' | 'dark' | null;
-    if (savedTheme) {
-      setTheme(savedTheme);
-      document.documentElement.classList.remove('light', 'dark');
-      document.documentElement.classList.add(savedTheme);
-    } else {
-      setTheme('dark');
-      document.documentElement.classList.remove('light', 'dark');
-      document.documentElement.classList.add('dark');
-    }
+  const applyThemeClass = React.useCallback((nextTheme: 'light' | 'dark') => {
+    const root = document.documentElement;
+    root.classList.remove('light', 'dark', 'theme-transitioning');
+    root.classList.add(nextTheme);
+    root.style.colorScheme = nextTheme;
   }, []);
 
+  useEffect(() => {
+    const syncTimer = setTimeout(() => {
+      try {
+        const savedTheme = localStorage.getItem('theme') as 'light' | 'dark' | null;
+        const resolved: 'light' | 'dark' = savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'dark';
+        setTheme(resolved);
+        applyThemeClass(resolved);
+      } catch {
+        applyThemeClass('dark');
+      }
+    }, 0);
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'theme' && (e.newValue === 'light' || e.newValue === 'dark')) {
+        setTheme(e.newValue);
+        applyThemeClass(e.newValue);
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+
+    return () => {
+      clearTimeout(syncTimer);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [applyThemeClass]);
+
   const toggleTheme = () => {
-    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    const nextTheme: 'light' | 'dark' = theme === 'dark' ? 'light' : 'dark';
     setTheme(nextTheme);
-    localStorage.setItem('theme', nextTheme);
-    document.documentElement.classList.remove('light', 'dark');
-    document.documentElement.classList.add(nextTheme);
+    try {
+      localStorage.setItem('theme', nextTheme);
+    } catch {
+      // Ignore storage errors
+    }
+    applyThemeClass(nextTheme);
   };
 
   return (

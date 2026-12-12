@@ -1,11 +1,11 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { io as socketIo, Socket } from 'socket.io-client';
-import { apiClient } from '../../lib/api-client';
+import { apiClient, getAuthStorageItem } from '../../lib/api-client';
 import { useAuth } from '../providers';
 import { AnimatePresence, motion } from 'framer-motion';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { 
   Bell, 
   CheckCircle, 
@@ -125,6 +125,7 @@ const playAlertChime = () => {
 export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [unreadCountsByCategory, setUnreadCountsByCategory] = useState<Record<string, number>>({
@@ -141,32 +142,53 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [settings, setSettings] = useState<NotificationSettings | null>(null);
   const socketRef = useRef<Socket | null>(null);
 
+  const isAuthPage = () => {
+    if (!pathname) return false;
+    return (
+      pathname === '/login' ||
+      pathname.startsWith('/login') ||
+      pathname === '/reset-password' ||
+      pathname.startsWith('/reset-password')
+    );
+  };
+
   const getApiPrefix = () => {
     return user?.role === 'student' ? '/student-portal' : '/admin';
   };
 
-  const addToast = (title: string, body: string, type: any, priority?: any, dest?: any) => {
-    const id = Date.now().toString();
+  const addToast = useCallback((title: string, body: string, type: any, priority?: any, dest?: any) => {
+    const id = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     setToasts(prev => [...prev, { id, title, body, type, priority, destination_page: dest }]);
-  };
+  }, []);
 
-  const removeToast = (id: string) => {
+  const removeToast = useCallback((id: string) => {
     setToasts(prev => prev.filter(t => t.id !== id));
-  };
+  }, []);
 
   const fetchSettings = async () => {
-    if (!user) return;
+    if (!user || isAuthPage()) return;
+    const token = getAuthStorageItem('access_token');
+    if (!token) return;
     try {
       const prefix = getApiPrefix();
       const res = await apiClient.get(`${prefix}/notifications/settings`);
       if (res.data.success) {
         setSettings(res.data.settings);
         // Request native notification permission if toggled or needed
-        if (res.data.settings.browser_enabled && Notification.permission === 'default') {
+        if (
+          res.data.settings.browser_enabled &&
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'default'
+        ) {
           Notification.requestPermission();
         }
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.code === 'ERR_NETWORK' || !err?.response) {
+        // API server is warming up or temporarily unreachable
+        return;
+      }
       console.error('Failed to sync notification settings:', err);
     }
   };
@@ -178,7 +200,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (res.data.success) {
         setSettings(res.data.settings);
         // Request permission if enabled just now
-        if (data.browser_enabled && Notification.permission === 'default') {
+        if (
+          data.browser_enabled &&
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'default'
+        ) {
           Notification.requestPermission();
         }
       }
@@ -188,7 +215,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   };
 
   const fetchUnreadStats = async () => {
-    if (!user) return;
+    if (!user || isAuthPage()) return;
+    const token = getAuthStorageItem('access_token');
+    if (!token) return;
     try {
       const prefix = getApiPrefix();
       const res = await apiClient.get(`${prefix}/notifications?status=unread&limit=100`);
@@ -234,34 +263,45 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           });
         });
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.code === 'ERR_NETWORK' || !err?.response) {
+        // API server is warming up or temporarily unreachable
+        return;
+      }
       console.error('Failed to sync notification counts:', err);
     }
   };
 
   // Connect Socket.io
   useEffect(() => {
-    if (!user) {
+    if (!user || isAuthPage()) {
       if (socketRef.current) {
         socketRef.current.disconnect();
         socketRef.current = null;
       }
-      setNotifications([]);
-      setUnreadCount(0);
-      setSettings(null);
+      if (isAuthPage()) {
+        setNotifications([]);
+        setUnreadCount(0);
+        setSettings(null);
+      }
       return;
     }
+
+    const token = getAuthStorageItem('access_token');
+    if (!token) return;
 
     fetchUnreadStats();
     fetchSettings();
 
     try {
-      const token = localStorage.getItem('access_token');
       const apiHost = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
       const socketUrl = new URL(apiHost).origin;
 
       const socket = socketIo(socketUrl, {
-        auth: { token }
+        auth: { token },
+        reconnection: true,
+        reconnectionAttempts: 5,
+        reconnectionDelay: 1000,
       });
 
       socket.on('connect', () => {
@@ -320,7 +360,13 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           }
 
           // Trigger native browser notification if app is in background
-          if (currSettings?.browser_enabled && Notification.permission === 'granted' && !document.hasFocus()) {
+          if (
+            currSettings?.browser_enabled &&
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            Notification.permission === 'granted' &&
+            !document.hasFocus()
+          ) {
             new Notification(payload.title, {
               body: payload.body,
               icon: '/logo.png' // fallback icon
@@ -339,7 +385,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
       socketRef.current = socket;
     } catch (err) {
-      console.error('[NotificationSocket] Setup failed:', err);
+      console.warn('[NotificationSocket] Setup failed:', err);
     }
 
     return () => {
@@ -348,7 +394,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         socketRef.current = null;
       }
     };
-  }, [user]);
+  }, [user?.id, isAuthPage()]);
 
   const fetchNotifications = async (
     page = 1,
@@ -541,21 +587,35 @@ const ToastContainer: React.FC<{ toasts: ToastItem[]; removeToast: (id: string) 
 const ToastCard: React.FC<{ toast: ToastItem; onClose: () => void; router: any }> = ({ toast, onClose, router }) => {
   const [paused, setPaused] = useState(false);
   const [progress, setProgress] = useState(100);
-  const progressInterval = useRef<NodeJS.Timeout | null>(null);
+  const progressInterval = useRef<any>(null);
+  const onCloseRef = useRef(onClose);
   const totalDuration = 5000; // 5 seconds
   const stepTime = 50; // 50ms interval updates
   const decrement = (stepTime / totalDuration) * 100;
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  // Safely trigger toast dismissal asynchronously outside React's render phase
+  useEffect(() => {
+    if (progress <= 0) {
+      const timer = setTimeout(() => {
+        onCloseRef.current();
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [progress]);
 
   useEffect(() => {
     if (!paused) {
       progressInterval.current = setInterval(() => {
         setProgress(prev => {
           if (prev <= 0) {
-            clearInterval(progressInterval.current!);
-            onClose();
+            if (progressInterval.current) clearInterval(progressInterval.current);
             return 0;
           }
-          return prev - decrement;
+          return Math.max(0, prev - decrement);
         });
       }, stepTime);
     } else {
@@ -569,7 +629,7 @@ const ToastCard: React.FC<{ toast: ToastItem; onClose: () => void; router: any }
         clearInterval(progressInterval.current);
       }
     };
-  }, [paused]);
+  }, [paused, decrement]);
 
   const handleCardClick = (e: React.MouseEvent) => {
     // Avoid executing routing if user clicked the close 'X' button

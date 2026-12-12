@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticateJWT } from '../middlewares/auth.middleware';
 import { 
   getStudentDashboard, 
+  getRenewalPreview,
   renewPlanOnline,
   requestLeave,
   getStudentLeaves,
@@ -40,6 +41,7 @@ const router = Router();
 router.use(authenticateJWT);
 
 router.get('/dashboard', getStudentDashboard);
+router.get('/renewal-preview', getRenewalPreview);
 router.post('/renew', renewPlanOnline);
 
 // Receipts

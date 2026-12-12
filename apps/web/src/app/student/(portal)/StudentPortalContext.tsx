@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { apiClient } from '../../../lib/api-client';
+import { apiClient, getAuthStorageItem, clearAuthStorage } from '../../../lib/api-client';
 import { io as socketIo } from 'socket.io-client';
 
 interface StudentPortalContextType {
@@ -11,6 +11,8 @@ interface StudentPortalContextType {
   setStudent: (s: any) => void;
   activeSubscription: any;
   setActiveSubscription: (s: any) => void;
+  subscriptions: any[];
+  setSubscriptions: (s: any[]) => void;
   payments: any[];
   setPayments: (p: any[]) => void;
   attendance: any[];
@@ -33,6 +35,9 @@ interface StudentPortalContextType {
   setAttendanceAnalytics: (a: any) => void;
   monthlyAttendance: any[];
   setMonthlyAttendance: (m: any[]) => void;
+  weeklyAttendance: any[];
+  monthlyAggregateAttendance: any[];
+  heatmapLoading: boolean;
   seatLayout: any;
   setSeatLayout: (s: any) => void;
   selectedFloorId: string;
@@ -53,6 +58,17 @@ interface StudentPortalContextType {
   setHeatmapData: (h: any[]) => void;
   heatmapYear: string;
   setHeatmapYear: (y: string) => void;
+  heatmapSummary: {
+    totalStudyDays: number;
+    totalStudySeconds: number;
+    currentStreak: number;
+    longestStreak: number;
+    daysDeltaPct: number | null;
+    hoursDeltaPct: number | null;
+  } | null;
+  heatmapAvailableYears: number[];
+  heatmapError: string | null;
+  refreshHeatmap: () => void;
   availableSeats: any[];
   setAvailableSeats: (s: any[]) => void;
   leaveRequests: any[];
@@ -67,6 +83,12 @@ interface StudentPortalContextType {
   setShowRenewalModal: (show: boolean) => void;
   renewalForm: any;
   setRenewalForm: (f: any) => void;
+  renewalLoading: boolean;
+  setRenewalLoading: (l: boolean) => void;
+  renewalError: string | null;
+  setRenewalError: (e: string | null) => void;
+  renewalSuccess: string | null;
+  setRenewalSuccess: (s: string | null) => void;
   showComplaintModal: boolean;
   setShowComplaintModal: (show: boolean) => void;
   complaintForm: any;
@@ -144,6 +166,7 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
   const [loading, setLoading] = useState(true);
   const [student, setStudent] = useState<any>(null);
   const [activeSubscription, setActiveSubscription] = useState<any>(null);
+  const [subscriptions, setSubscriptions] = useState<any[]>([]);
   const [payments, setPayments] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<any[]>([]);
   const [plans, setPlans] = useState<any[]>([]);
@@ -155,6 +178,9 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
   const [activities, setActivities] = useState<any[]>([]);
   const [attendanceAnalytics, setAttendanceAnalytics] = useState<any>(null);
   const [monthlyAttendance, setMonthlyAttendance] = useState<any[]>([]);
+  const [weeklyAttendance, setWeeklyAttendance] = useState<any[]>([]);
+  const [monthlyAggregateAttendance, setMonthlyAggregateAttendance] = useState<any[]>([]);
+  const [heatmapLoading, setHeatmapLoading] = useState<boolean>(false);
   const [seatLayout, setSeatLayout] = useState<any>(null);
   const [selectedFloorId, setSelectedFloorId] = useState<string>('');
   const [selectedRoomId, setSelectedRoomId] = useState<string>('');
@@ -165,6 +191,10 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
   const [qrCardData, setQrCardData] = useState<any>(null);
   const [heatmapData, setHeatmapData] = useState<any[]>([]);
   const [heatmapYear, setHeatmapYear] = useState<string>('Current');
+  const [heatmapSummary, setHeatmapSummary] = useState<any>(null);
+  const [heatmapAvailableYears, setHeatmapAvailableYears] = useState<number[]>([]);
+  const [heatmapError, setHeatmapError] = useState<string | null>(null);
+  const heatmapCacheRef = useRef<Map<string, { heatmap: any[]; summary: any; availableYears: number[] }>>(new Map());
   const [availableSeats, setAvailableSeats] = useState<any[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<any[]>([]);
   const [seatChangeRequests, setSeatChangeRequests] = useState<any[]>([]);
@@ -172,6 +202,9 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
 
   // Modals & Forms
   const [showRenewalModal, setShowRenewalModal] = useState(false);
+  const [renewalLoading, setRenewalLoading] = useState(false);
+  const [renewalError, setRenewalError] = useState<string | null>(null);
+  const [renewalSuccess, setRenewalSuccess] = useState<string | null>(null);
   const [renewalForm, setRenewalForm] = useState({
     planId: '',
     seatTypeId: '',
@@ -231,8 +264,8 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
   // Initialize sockets and data
   useEffect(() => {
     setMounted(true);
-    const token = localStorage.getItem('access_token');
-    const userPayload = localStorage.getItem('user_payload');
+    const token = getAuthStorageItem('access_token');
+    const userPayload = getAuthStorageItem('user_payload');
     if (!token || !userPayload) {
       window.location.href = '/student/login';
       return;
@@ -325,6 +358,7 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
       const std = res.data.student;
       setStudent(std);
       setActiveSubscription(res.data.activeSubscription);
+      setSubscriptions(res.data.subscriptions || (res.data.activeSubscription ? [res.data.activeSubscription] : []));
       setPayments(res.data.payments);
       setAttendance(res.data.attendance);
       setComplaints(res.data.complaints || []);
@@ -340,10 +374,30 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
 
       // Fetch pricing plans Catalog
       const plansRes = await apiClient.get('/admin/plans');
-      setPlans(plansRes.data.plans);
-      if (plansRes.data.plans.length > 0) {
-        setRenewalForm(prev => ({ ...prev, planId: plansRes.data.plans[0].id }));
+      const loadedPlans = plansRes.data.plans || [];
+      setPlans(loadedPlans);
+
+      // Autofill plan and seat type from previous/active subscription
+      const activeSub = res.data.activeSubscription;
+      const allSubs = res.data.subscriptions || (activeSub ? [activeSub] : []);
+      const prevSub = activeSub || (allSubs.length > 0 ? allSubs[0] : null);
+
+      let matchedPlanId = '';
+      if (prevSub) {
+        const found = loadedPlans.find((p: any) => p.id === prevSub.plan_id || p.name === prevSub.plan_name);
+        if (found) matchedPlanId = found.id;
       }
+      if (!matchedPlanId && loadedPlans.length > 0) {
+        matchedPlanId = loadedPlans[0].id;
+      }
+
+      const matchedSeatTypeId = prevSub?.seat_type_id || '';
+
+      setRenewalForm(prev => ({
+        ...prev,
+        planId: prev.planId || matchedPlanId,
+        seatTypeId: prev.seatTypeId !== '' ? prev.seatTypeId : matchedSeatTypeId,
+      }));
 
       // Fetch seat types Catalog
       try {
@@ -368,17 +422,15 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
         console.error('Failed to load attendance analytics:', analyticsErr);
       }
 
-      try {
-        const heatmapRes = await apiClient.get('/attendance/heatmap');
-        setHeatmapData(heatmapRes.data.heatmap || []);
-      } catch (heatmapErr) {
-        console.error('Failed to load heatmap data:', heatmapErr);
-      }
+      heatmapCacheRef.current.clear();
+      await loadHeatmapData(heatmapYear, true);
 
-      // Keep fallback monthlyTrend
+      // Load daily, weekly, and monthly attendance breakdowns
       try {
         const trendRes = await apiClient.get('/student-portal/attendance/monthly');
         setMonthlyAttendance(trendRes.data.monthlyTrend || []);
+        setWeeklyAttendance(trendRes.data.weeklyTrend || []);
+        setMonthlyAggregateAttendance(trendRes.data.monthlyAggregateTrend || []);
       } catch (trendErr) {
         console.error('Failed to load monthly trend:', trendErr);
       }
@@ -389,6 +441,60 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
       setLoading(false);
     }
   };
+
+  const loadHeatmapData = async (yearKey: string, forceRefresh = false) => {
+    const cached = !forceRefresh ? heatmapCacheRef.current.get(yearKey) : undefined;
+    if (cached) {
+      setHeatmapError(null);
+      setHeatmapData(cached.heatmap);
+      setHeatmapSummary(cached.summary);
+      setHeatmapAvailableYears(cached.availableYears);
+      return;
+    }
+
+    try {
+      setHeatmapLoading(true);
+      setHeatmapError(null);
+      const clientTz =
+        typeof Intl !== 'undefined'
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata'
+          : 'Asia/Kolkata';
+      const res = await apiClient.get(
+        `/attendance/heatmap?year=${encodeURIComponent(yearKey)}&tz=${encodeURIComponent(clientTz)}`
+      );
+      const payload = {
+        heatmap: res.data.heatmap || [],
+        summary: res.data.summary || null,
+        availableYears: res.data.availableYears || [],
+      };
+      heatmapCacheRef.current.set(yearKey, payload);
+      setHeatmapData(payload.heatmap);
+      setHeatmapSummary(payload.summary);
+      setHeatmapAvailableYears(payload.availableYears);
+    } catch (err: any) {
+      console.error('Failed to load heatmap for year:', yearKey, err);
+      setHeatmapError(err?.response?.data?.message || 'Failed to load attendance heatmap.');
+    } finally {
+      setHeatmapLoading(false);
+    }
+  };
+
+  const refreshHeatmap = () => {
+    heatmapCacheRef.current.delete(heatmapYear);
+    void loadHeatmapData(heatmapYear, true);
+  };
+
+  // Load cached/fresh heatmap whenever year filter changes (skipping duplicate fetch while initial dashboard load handles it)
+  const heatmapMountSkippedRef = useRef(false);
+  useEffect(() => {
+    if (!heatmapMountSkippedRef.current) {
+      heatmapMountSkippedRef.current = true;
+      return;
+    }
+    const token = getAuthStorageItem('access_token');
+    if (!token) return;
+    void loadHeatmapData(heatmapYear, false);
+  }, [heatmapYear]);
 
   const fetchLeavesPortal = async () => {
     try {
@@ -560,23 +666,47 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('user_payload');
+    const refreshToken = getAuthStorageItem('refresh_token');
+    apiClient.post('/auth/logout', refreshToken ? { refreshToken } : {}).catch(() => {});
+    clearAuthStorage();
     window.location.href = '/student/login';
   };
 
   const handleRenew = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (renewalLoading) return;
+    setRenewalLoading(true);
+    setRenewalError(null);
+    setRenewalSuccess(null);
     setUiError(null);
     setUiSuccess(null);
+
+    if (!renewalForm.planId) {
+      setRenewalError('Please select a membership plan.');
+      setRenewalLoading(false);
+      return;
+    }
+
     try {
       const res = await apiClient.post('/student-portal/renew', renewalForm);
-      setUiSuccess(`Renewal processed online! Transaction ID: ${res.data.payment.transaction_id}`);
-      setShowRenewalModal(false);
-      fetchStudentData();
+      const paidMsg = res.data.totalPaid ? `Paid ₹${Number(res.data.totalPaid).toLocaleString()}` : 'Renewed';
+      const msg = `Membership renewed successfully! ${paidMsg} (Ref: ${res.data.payment?.transaction_id || res.data.receiptNumber || 'Confirmed'})`;
+      setRenewalSuccess(msg);
+      setUiSuccess(msg);
+      
+      await fetchStudentData();
+      await fetchReceipts();
+
+      setTimeout(() => {
+        setShowRenewalModal(false);
+        setRenewalSuccess(null);
+      }, 1800);
     } catch (err: any) {
-      setUiError(err.response?.data?.message || 'Checkout failed.');
+      const errMsg = err.response?.data?.message || 'Renewal payment processing failed. Please try again.';
+      setRenewalError(errMsg);
+      setUiError(errMsg);
+    } finally {
+      setRenewalLoading(false);
     }
   };
 
@@ -690,6 +820,8 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
         setStudent,
         activeSubscription,
         setActiveSubscription,
+        subscriptions,
+        setSubscriptions,
         payments,
         setPayments,
         attendance,
@@ -712,6 +844,9 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
         setAttendanceAnalytics,
         monthlyAttendance,
         setMonthlyAttendance,
+        weeklyAttendance,
+        monthlyAggregateAttendance,
+        heatmapLoading,
         seatLayout,
         setSeatLayout,
         selectedFloorId,
@@ -732,6 +867,10 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
         setHeatmapData,
         heatmapYear,
         setHeatmapYear,
+        heatmapSummary,
+        heatmapAvailableYears,
+        heatmapError,
+        refreshHeatmap,
         availableSeats,
         setAvailableSeats,
         leaveRequests,
@@ -746,6 +885,12 @@ export const StudentPortalProvider: React.FC<{ children: React.ReactNode }> = ({
         setShowRenewalModal,
         renewalForm,
         setRenewalForm,
+        renewalLoading,
+        setRenewalLoading,
+        renewalError,
+        setRenewalError,
+        renewalSuccess,
+        setRenewalSuccess,
         showComplaintModal,
         setShowComplaintModal,
         complaintForm,

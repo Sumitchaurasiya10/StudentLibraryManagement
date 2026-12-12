@@ -4,8 +4,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { StopCircle, Camera } from 'lucide-react';
 
-interface QRScannerProps {
+export interface QRScannerProps {
   active: boolean;
+  scannerId?: string;
   onScanSuccess: (decodedText: string) => void;
   onScanError?: (errorMessage: string) => void;
   onClose: () => void;
@@ -14,6 +15,7 @@ interface QRScannerProps {
 
 export default function QRScanner({
   active,
+  scannerId = 'qr-reader-container',
   onScanSuccess,
   onScanError,
   onClose,
@@ -21,7 +23,6 @@ export default function QRScanner({
 }: QRScannerProps) {
   const hasScannedRef = useRef(false);
   const qrScannerRef = useRef<Html5Qrcode | null>(null);
-  const scannerId = 'qr-reader-container';
   const [isScanning, setIsScanning] = useState(false);
 
   useEffect(() => {
@@ -30,10 +31,10 @@ export default function QRScanner({
 
     return () => {
       if (html5QrCode.isScanning) {
-        html5QrCode.stop().catch((err) => console.error('Cleanup stop error:', err));
+        html5QrCode.stop().catch((err: any) => console.error('Cleanup stop error:', err));
       }
     };
-  }, []);
+  }, [scannerId]);
 
   useEffect(() => {
     const scanner = qrScannerRef.current;
@@ -54,7 +55,7 @@ export default function QRScanner({
           { facingMode: 'environment' },
           {
             fps: 10,
-            qrbox: (width, height) => {
+            qrbox: (width: number, height: number) => {
               const size = Math.min(width, height) * 0.8;
               return { width: Math.max(160, size), height: Math.max(160, size) };
             },
@@ -63,16 +64,16 @@ export default function QRScanner({
               height: { ideal: 720 }
             }
           },
-          (decodedText) => {
+          (decodedText: string) => {
             if (hasScannedRef.current) return;
             hasScannedRef.current = true;
             onScanSuccess(decodedText);
           },
-          (errorMessage) => {
+          (errorMessage: string) => {
             if (onScanError) onScanError(errorMessage);
           }
         )
-        .catch((err) => {
+        .catch((err: any) => {
           console.error('Error starting scanner camera:', err);
           setIsScanning(false);
         });
@@ -83,14 +84,14 @@ export default function QRScanner({
           .then(() => {
             setIsScanning(false);
           })
-          .catch((err) => {
+          .catch((err: any) => {
             console.error('Error stopping scanner:', err);
           });
       } else {
         setIsScanning(false);
       }
     }
-  }, [active]);
+  }, [active, scannerId]);
 
   return (
     <div className="w-full flex flex-col items-center gap-3">

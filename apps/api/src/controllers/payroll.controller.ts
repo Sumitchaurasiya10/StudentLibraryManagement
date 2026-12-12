@@ -103,13 +103,13 @@ export const enrichAttendanceRecord = (rec: any, config: any) => {
 // Zod validation schemas
 const salaryProfileSchema = z.object({
   employeeId: z.string().uuid('Invalid Employee ID'),
-  baseSalary: z.preprocess((val) => Number(val), z.number().nonnegative('Base salary must be non-negative')),
-  allowances: z.preprocess((val) => Number(val || 0), z.number().nonnegative('Allowances must be non-negative')),
-  deductions: z.preprocess((val) => Number(val || 0), z.number().nonnegative('Deductions must be non-negative')),
-  bankName: z.string().min(2, 'Bank name is required').optional().nullable(),
-  accountNumber: z.string().min(5, 'Account number is required').optional().nullable(),
-  ifscCode: z.string().min(4, 'IFSC code is required').optional().nullable(),
-  panNumber: z.string().min(10, 'PAN must be 10 characters').max(10).optional().nullable(),
+  baseSalary: z.preprocess((val) => (val === '' || val === undefined || val === null ? 0 : Number(val)), z.number().nonnegative('Base salary must be non-negative')),
+  allowances: z.preprocess((val) => (val === '' || val === undefined || val === null ? 0 : Number(val)), z.number().nonnegative('Allowances must be non-negative')),
+  deductions: z.preprocess((val) => (val === '' || val === undefined || val === null ? 0 : Number(val)), z.number().nonnegative('Deductions must be non-negative')),
+  bankName: z.preprocess((val) => (val === '' || val === undefined ? null : val), z.string().optional().nullable()),
+  accountNumber: z.preprocess((val) => (val === '' || val === undefined ? null : val), z.string().optional().nullable()),
+  ifscCode: z.preprocess((val) => (val === '' || val === undefined ? null : val), z.string().optional().nullable()),
+  panNumber: z.preprocess((val) => (val === '' || val === undefined ? null : val), z.string().optional().nullable()),
 });
 
 const employeeAttendanceSchema = z.object({
@@ -290,7 +290,8 @@ export const saveSalaryProfile = async (req: Request, res: Response) => {
     }
   } catch (err: any) {
     if (err instanceof z.ZodError) {
-      return res.status(400).json({ success: false, errors: err.errors });
+      const msg = err.errors.map((e) => `${e.path.join('.')}: ${e.message}`).join(', ');
+      return res.status(400).json({ success: false, message: msg, errors: err.errors });
     }
     console.error('Error saving salary profile:', err);
     res.status(500).json({ success: false, message: 'Failed to configure salary profile.' });
@@ -594,16 +595,19 @@ export const calculateSalaryPreview = async (req: Request, res: Response) => {
       'SELECT base_salary, allowances, deductions FROM employee_salary_profiles WHERE employee_id = $1',
       [employeeId]
     );
-    if (profileRes.rows.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'Configure Employee Salary Profile settings first before processing.'
-      });
+    let baseSalary = 0;
+    let allowances = 0;
+    let deductions = 0;
+    if (profileRes.rows.length > 0) {
+      baseSalary = parseFloat(profileRes.rows[0].base_salary || 0);
+      allowances = parseFloat(profileRes.rows[0].allowances || 0);
+      deductions = parseFloat(profileRes.rows[0].deductions || 0);
+    } else {
+      const userRes = await query('SELECT salary FROM users WHERE id = $1', [employeeId]);
+      if (userRes.rows.length > 0 && userRes.rows[0].salary) {
+        baseSalary = parseFloat(userRes.rows[0].salary || 0);
+      }
     }
-    const profile = profileRes.rows[0];
-    const baseSalary = parseFloat(profile.base_salary);
-    const allowances = parseFloat(profile.allowances);
-    const deductions = parseFloat(profile.deductions);
 
     // Resolve days in calendar month
     const [year, month] = monthYear.split('-').map(Number);
@@ -1130,7 +1134,7 @@ export const getPayrollAnalytics = async (req: Request, res: Response) => {
     let monthBranchFilter = '';
     if (!isSuperAdmin) {
       monthBranchFilter = " AND u.branch_id = $3 AND r.name != 'Branch Admin'";
-      monthParams.push(adminBranchId);
+      monthParams.push(adminBranchId || '');
     }
     const monthRes = await query(
       `SELECT COALESCE(SUM(p.net_salary), 0) as total

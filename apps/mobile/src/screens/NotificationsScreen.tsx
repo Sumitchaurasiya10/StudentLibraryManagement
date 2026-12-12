@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
+  Animated,
   StyleSheet,
   Text,
   View,
@@ -8,9 +9,10 @@ import {
   ActivityIndicator,
   RefreshControl,
 } from 'react-native';
-import { COLORS, SPACING, BORDER_RADIUS } from '../constants/theme';
+import { SPACING, BORDER_RADIUS } from '../constants/theme';
 import { fontScale, moderateScale } from '../utils/layout';
 import { apiClient } from '../api/client';
+import { useTheme } from '../context/ThemeContext';
 import { Bell, CheckSquare, Pin, AlertTriangle, Calendar } from 'lucide-react-native';
 
 interface NotificationItem {
@@ -25,8 +27,8 @@ interface NotificationItem {
   created_at: string;
 }
 
-export const NotificationsScreen: React.FC<{ isDark: boolean }> = ({ isDark }) => {
-  const themeColors = isDark ? COLORS.dark : COLORS.light;
+export const NotificationsScreen: React.FC<{ isDark?: boolean }> = () => {
+  const { themeColors, animatedColors } = useTheme();
 
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -83,28 +85,28 @@ export const NotificationsScreen: React.FC<{ isDark: boolean }> = ({ isDark }) =
 
   if (loading && !refreshing) {
     return (
-      <View style={[styles.center, { backgroundColor: themeColors.background }]}>
-        <ActivityIndicator size="large" color={COLORS.primary} />
-      </View>
+      <Animated.View style={[styles.center, { backgroundColor: animatedColors.background }]}>
+        <ActivityIndicator size="large" color={themeColors.primary} />
+      </Animated.View>
     );
   }
 
   const unreadCount = notifications.filter(n => !n.is_read).length;
 
   return (
-    <View style={[styles.container, { backgroundColor: themeColors.background }]}>
+    <Animated.View style={[styles.container, { backgroundColor: animatedColors.background }]}>
       {/* Header Utilities */}
-      <View style={[styles.headerActions, { borderBottomColor: themeColors.border }]}>
-        <Text style={[styles.unreadLabel, { color: themeColors.textSecondary }]}>
+      <Animated.View style={[styles.headerActions, { borderBottomColor: animatedColors.border }]}>
+        <Animated.Text style={[styles.unreadLabel, { color: animatedColors.textSecondary }]}>
           {unreadCount > 0 ? `${unreadCount} Unread Alerts` : 'All caught up!'}
-        </Text>
+        </Animated.Text>
         {unreadCount > 0 ? (
           <TouchableOpacity onPress={handleMarkAllRead} style={styles.markAllBtn}>
-            <CheckSquare size={14} color={COLORS.primary} />
-            <Text style={[styles.markAllText, { color: COLORS.primary }]}>Mark All Read</Text>
+            <CheckSquare size={14} color={themeColors.primary} />
+            <Text style={[styles.markAllText, { color: themeColors.primary }]}>Mark All Read</Text>
           </TouchableOpacity>
         ) : null}
-      </View>
+      </Animated.View>
 
       {/* Notifications List */}
       <ScrollView
@@ -113,24 +115,27 @@ export const NotificationsScreen: React.FC<{ isDark: boolean }> = ({ isDark }) =
           <RefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
-            tintColor={COLORS.primary}
-            colors={[COLORS.primary]}
+            tintColor={themeColors.primary}
+            colors={[themeColors.primary]}
           />
         }
       >
         {notifications.length > 0 ? (
           notifications.map(item => {
             const isUnread = !item.is_read;
-            
+
             // Priority Styling
             let priorityLabel = '';
             let priorityColor = themeColors.textMuted;
+            let priorityBg = themeColors.surfaceLight;
             if (item.priority === 'critical') {
               priorityLabel = 'CRITICAL';
-              priorityColor = COLORS.danger;
+              priorityColor = themeColors.danger;
+              priorityBg = themeColors.dangerBg;
             } else if (item.priority === 'high') {
               priorityLabel = 'HIGH';
-              priorityColor = COLORS.warning;
+              priorityColor = themeColors.warning;
+              priorityBg = themeColors.warningBg;
             }
 
             return (
@@ -138,55 +143,58 @@ export const NotificationsScreen: React.FC<{ isDark: boolean }> = ({ isDark }) =
                 key={item.id}
                 onPress={() => isUnread && handleMarkAsRead(item.id)}
                 activeOpacity={isUnread ? 0.75 : 1}
-                style={[
-                  styles.notificationCard,
-                  {
-                    backgroundColor: themeColors.surface,
-                    borderColor: isUnread ? COLORS.primaryLight : themeColors.border,
-                    opacity: isUnread ? 1 : 0.65,
-                  }
-                ]}
               >
-                {/* Header indicators */}
-                <View style={styles.cardHeader}>
-                  <View style={styles.badgeRow}>
-                    {item.is_pinned && (
-                      <View style={styles.pinBadge}>
-                        <Pin size={10} color={COLORS.primary} />
-                        <Text style={styles.pinText}>PINNED</Text>
-                      </View>
-                    )}
-                    {priorityLabel ? (
-                      <View style={[styles.priorityBadge, { backgroundColor: priorityColor + '15' }]}>
-                        <AlertTriangle size={9} color={priorityColor} />
-                        <Text style={[styles.priorityText, { color: priorityColor }]}>
-                          {priorityLabel}
-                        </Text>
-                      </View>
-                    ) : null}
-                    <Text style={[styles.categoryBadge, { backgroundColor: themeColors.surfaceLight, color: themeColors.textSecondary }]}>
-                      {item.category?.toUpperCase() || 'GENERAL'}
-                    </Text>
+                <Animated.View
+                  style={[
+                    styles.notificationCard,
+                    {
+                      backgroundColor: animatedColors.surface,
+                      borderColor: isUnread ? themeColors.primary : animatedColors.border,
+                      opacity: isUnread ? 1 : 0.72,
+                    }
+                  ]}
+                >
+                  {/* Header indicators */}
+                  <View style={styles.cardHeader}>
+                    <View style={styles.badgeRow}>
+                      {item.is_pinned && (
+                        <View style={[styles.pinBadge, { backgroundColor: themeColors.accentSoft }]}>
+                          <Pin size={10} color={themeColors.primary} />
+                          <Text style={[styles.pinText, { color: themeColors.primary }]}>PINNED</Text>
+                        </View>
+                      )}
+                      {priorityLabel ? (
+                        <View style={[styles.priorityBadge, { backgroundColor: priorityBg }]}>
+                          <AlertTriangle size={9} color={priorityColor} />
+                          <Text style={[styles.priorityText, { color: priorityColor }]}>
+                            {priorityLabel}
+                          </Text>
+                        </View>
+                      ) : null}
+                      <Text style={[styles.categoryBadge, { backgroundColor: themeColors.surfaceLight, color: themeColors.textSecondary }]}>
+                        {item.category?.toUpperCase() || 'GENERAL'}
+                      </Text>
+                    </View>
+
+                    {/* Unread circle dot */}
+                    {isUnread && <View style={[styles.unreadDot, { backgroundColor: themeColors.primary }]} />}
                   </View>
 
-                  {/* Unread circle dot */}
-                  {isUnread && <View style={[styles.unreadDot, { backgroundColor: COLORS.primary }]} />}
-                </View>
+                  {/* Body Content */}
+                  <View style={styles.cardBody}>
+                    <Animated.Text style={[styles.cardTitle, { color: animatedColors.text }]}>{item.title}</Animated.Text>
+                    <Animated.Text style={[styles.cardMessage, { color: animatedColors.textSecondary }]}>{item.body}</Animated.Text>
+                  </View>
 
-                {/* Body Content */}
-                <View style={styles.cardBody}>
-                  <Text style={[styles.cardTitle, { color: themeColors.text }]}>{item.title}</Text>
-                  <Text style={[styles.cardMessage, { color: themeColors.textSecondary }]}>{item.body}</Text>
-                </View>
-
-                {/* Footer time info */}
-                <View style={styles.cardFooter}>
-                  <Calendar size={10} color={themeColors.textMuted} />
-                  <Text style={[styles.cardTime, { color: themeColors.textMuted }]}>
-                    {new Date(item.created_at).toLocaleDateString()} at{' '}
-                    {new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  </Text>
-                </View>
+                  {/* Footer time info */}
+                  <View style={styles.cardFooter}>
+                    <Calendar size={10} color={themeColors.textMuted} />
+                    <Text style={[styles.cardTime, { color: themeColors.textMuted }]}>
+                      {new Date(item.created_at).toLocaleDateString()} at{' '}
+                      {new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </Text>
+                  </View>
+                </Animated.View>
               </TouchableOpacity>
             );
           })
@@ -199,7 +207,7 @@ export const NotificationsScreen: React.FC<{ isDark: boolean }> = ({ isDark }) =
           </View>
         )}
       </ScrollView>
-    </View>
+    </Animated.View>
   );
 };
 
@@ -257,7 +265,6 @@ const styles = StyleSheet.create({
   pinBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(124, 58, 237, 0.12)',
     paddingHorizontal: SPACING.xs,
     paddingVertical: 2,
     borderRadius: BORDER_RADIUS.sm,
@@ -266,7 +273,6 @@ const styles = StyleSheet.create({
   pinText: {
     fontSize: fontScale(8),
     fontWeight: '800',
-    color: COLORS.primary,
   },
   priorityBadge: {
     flexDirection: 'row',

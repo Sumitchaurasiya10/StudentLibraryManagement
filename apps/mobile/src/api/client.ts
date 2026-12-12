@@ -1,7 +1,24 @@
 import axios from 'axios';
 import * as SecureStore from 'expo-secure-store';
+import Constants from 'expo-constants';
 
-export const API_URL = 'http://10.12.1.63:5000/api/v1';
+const getDynamicApiUrl = (): string => {
+  if (process.env.EXPO_PUBLIC_API_URL) {
+    return process.env.EXPO_PUBLIC_API_URL;
+  }
+
+  // Automatically detect Metro bundler host IP address from Expo Constants
+  const hostUri = Constants.expoConfig?.hostUri || Constants.manifest2?.extra?.expoGo?.debuggerHost;
+  if (hostUri) {
+    const hostIp = hostUri.split(':')[0];
+    return `http://${hostIp}:5000/api/v1`;
+  }
+
+  // Fallback IP if running outside Metro host context
+  return 'http://10.12.1.63:5000/api/v1';
+};
+
+export const API_URL = getDynamicApiUrl();
 
 // Global callback triggered on unauthorized session failure
 export let onUnauthorized: (() => void) | null = null;
@@ -40,11 +57,22 @@ const processQueue = (error: any, token: string | null = null) => {
   failedQueue = [];
 };
 
-// Add request interceptor to attach access token
+// Add request interceptor to attach access token & tenant context
 apiClient.interceptors.request.use(
   async (config) => {
     try {
       const token = await SecureStore.getItemAsync(TOKEN_KEYS.ACCESS_TOKEN);
+      const userProfile = await SecureStore.getItemAsync(TOKEN_KEYS.USER_PROFILE);
+      
+      if (userProfile && config.headers) {
+        const parsed = JSON.parse(userProfile);
+        if (parsed.tenantSubdomain) {
+          config.headers['X-Tenant-ID'] = parsed.tenantSubdomain;
+        } else if (parsed.tenantId) {
+          config.headers['X-Tenant-ID'] = parsed.tenantId;
+        }
+      }
+
       if (token && config.headers) {
         config.headers.Authorization = `Bearer ${token}`;
       }
